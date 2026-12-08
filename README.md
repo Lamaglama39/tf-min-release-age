@@ -9,8 +9,41 @@ Terraformには、公開日でバージョンを絞り込む機能がありま�
 
 ## インストール
 
+### インストールスクリプト（Linux、macOS）
+
+GitHub Releasesからビルド済みのバイナリを取得し、`~/.local/bin`に置きます。
+
 ```sh
-cargo install --path .
+curl -fsSL https://raw.githubusercontent.com/Lamaglama39/tf-min-release-age/main/install.sh | sh
+```
+
+次の環境変数で、バージョンとインストール先を変えられます。
+
+| 環境変数 | 意味 | 既定値 |
+| --- | --- | --- |
+| `TF_MIN_RELEASE_AGE_VERSION` | インストールするバージョン（`v0.1.0`など） | 最新版 |
+| `TF_MIN_RELEASE_AGE_INSTALL_DIR` | インストール先のディレクトリ | `~/.local/bin` |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lamaglama39/tf-min-release-age/main/install.sh | TF_MIN_RELEASE_AGE_VERSION=v0.1.0 sh
+```
+
+対応しているのは、Linux（x86_64、aarch64）とmacOS（x86_64、arm64）です。ダウンロードしたファイルはSHA-256のチェックサムで検証します。ただし、チェックサムも同じリリースから取得するため、検出できるのはダウンロードの破損だけです。リリース自体の改ざんは検出できません。
+
+### Cargo
+
+Rustの環境があれば、ソースからビルドしてインストールすることもできます。
+
+```sh
+cargo install --git https://github.com/Lamaglama39/tf-min-release-age --locked
+```
+
+`git clone`してからインストールする場合は、次のとおりです。
+
+```sh
+git clone https://github.com/Lamaglama39/tf-min-release-age.git
+cd tf-min-release-age
+cargo install --path . --locked
 ```
 
 ## 設定
@@ -94,3 +127,12 @@ Terraformのバージョンを別の方法で固定している場合は、`excl
 ## テスト
 
 [TESTING.md](TESTING.md)を参照してください。
+
+## リリース
+
+`Cargo.toml`の`version`を上げてから、`v`で始まるタグをpushします。`.github/workflows/release.yml`が各プラットフォーム向けにビルドし、GitHub Releasesに公開します。
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```

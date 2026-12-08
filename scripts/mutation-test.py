@@ -54,6 +54,14 @@ M = [
     ("src/registry.rs", "        out.extend(page.into_iter()", "        if !out.is_empty() {\n            return Ok(out);\n        }\n        out.extend(page.into_iter()", "releases API: stops after the first page"),
     ("src/registry.rs", "if last.timestamp_created >= after {", "if false {", "releases API: no guard against a stuck cursor"),
     ("src/tfconfig.rs", "reqs.terraform.push(v.clone());", "", "required_version dropped"),
+    ("install.sh", "aarch64 | arm64) arch=aarch64 ;;", "aarch64) arch=aarch64 ;;", "install: arm64 not mapped"),
+    ("install.sh", "Darwin) os=apple-darwin ;;", "Darwin) os=unknown-linux-musl ;;", "install: macOS gets the Linux binary"),
+    ("install.sh", '|| fail "checksum mismatch for $asset"', "|| true", "install: checksum not enforced"),
+    ("install.sh", "releases/download/v${version#v}", "releases/download/$version", "install: version without v rejected"),
+    ("install.sh", "version=${TF_MIN_RELEASE_AGE_VERSION:-latest}", "version=latest", "install: VERSION ignored"),
+    ("install.sh", "install_dir=${TF_MIN_RELEASE_AGE_INSTALL_DIR:-$HOME/.local/bin}", "install_dir=$HOME/.local/bin", "install: INSTALL_DIR ignored"),
+    ("install.sh", '*) echo "add $install_dir to PATH" ;;', "*) ;;", "install: no PATH hint"),
+    ("install.sh", '*:$install_dir:*) ;;', '*:$install_dir:*) echo "add $install_dir to PATH" ;;', "install: PATH hint even when on PATH"),
 ]
 
 def cargo_test():

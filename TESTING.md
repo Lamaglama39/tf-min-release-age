@@ -13,6 +13,7 @@ python3 scripts/mutation-test.py            # checks that the tests catch every 
 | `src/*.rs` (`mod tests`) | Unit tests for each module | Pure functions only |
 | `tests/cli.rs` | Black-box tests of the built binary | Mock Terraform Registry and Releases API on localhost (`TF_MIN_RELEASE_AGE_REGISTRY_URL`, `TF_MIN_RELEASE_AGE_RELEASES_URL`) |
 | `tests/terraform_compat.rs` | Differential tests against `terraform` | Fake providers in a filesystem mirror, mock registry |
+| `tests/install.rs` | Runs `install.sh` | Fake GitHub Releases on disk via `file://` (`TF_MIN_RELEASE_AGE_GITHUB_URL`), fake `uname` |
 | `tests/fixtures/registry-hashicorp-null.json` | Real registry response (recorded 2026-12-08) | |
 | `tests/fixtures/terraform.lock.hcl` | Real lock file written by `terraform init` 1.16 | |
 | `scripts/mutation-test.py` | Mutation testing | `cargo test` |
@@ -74,12 +75,21 @@ python3 scripts/mutation-test.py            # checks that the tests catch every 
 | `exclude = ["terraform"]` skips it without contacting the API; `lock` ignores it | `check_skips_terraform_when_excluded_without_contacting_the_releases_api`, `lock_ignores_terraform_itself` |
 | Errors: unknown version (404), an API whose cursor does not advance (no infinite loop) | `check_fails_with_exit_code_2_when_the_pinned_terraform_does_not_exist`, `check_fails_instead_of_looping_when_the_releases_api_does_not_page` |
 
+### Install script (`install.sh`)
+
+| Behavior | Tests |
+| --- | --- |
+| Picks the asset for Linux and macOS on x86_64 and arm64, installs to `~/.local/bin` and says when it is not on `PATH` | `installs_the_latest_release_for_each_platform` |
+| `TF_MIN_RELEASE_AGE_VERSION` with or without `v`, `TF_MIN_RELEASE_AGE_INSTALL_DIR`, no `PATH` hint when already on it | `installs_a_pinned_version_with_or_without_the_v_prefix` |
+| A checksum mismatch, an unknown platform or a missing release fails without installing anything | `refuses_an_asset_whose_checksum_does_not_match`, `rejects_unsupported_platforms`, `fails_when_the_release_does_not_exist` |
+
 ## Mutation testing
 
-`scripts/mutation-test.py` injects 45 bugs one at a time, such as `<` turned into `<=` at the
+`scripts/mutation-test.py` injects 53 bugs one at a time, such as `<` turned into `<=` at the
 cutoff, the `~>` upper bound widened, the prerelease rule removed, `exclude` ignored, stale hashes
-kept, an unpinned Terraform accepted, the Releases API read only up to its first page, or exit
-code 1 turned into 0. `cargo test` must fail (or time out) for every one. The last run killed 45 of 45.
+kept, an unpinned Terraform accepted, the Releases API read only up to its first page, exit
+code 1 turned into 0, or `install.sh` skipping the checksum. `cargo test` must fail (or time out)
+for every one. The last run killed 53 of 53.
 
 ## Not covered
 
@@ -89,3 +99,7 @@ code 1 turned into 0. `cargo test` must fail (or time out) for every one. The la
   `after` exclusive, newest first).
 - HTTP timeouts: requests have no timeout, so a hanging registry blocks the command.
 - Windows paths.
+- `.github/workflows/release.yml` has not run on GitHub yet. It passes `actionlint`, and its build
+  steps were reproduced locally for `aarch64-unknown-linux-musl` (Docker; the installed binary ran
+  `check` against the real APIs on Debian, Alpine and BusyBox without CA certificates) and
+  `x86_64-apple-darwin` (cross build from arm64). `x86_64-unknown-linux-musl` was not built locally.
