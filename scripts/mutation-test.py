@@ -1,0 +1,67 @@
+"""Mutation testing: inject one bug at a time and check that `cargo test` catches it.
+
+Usage: python3 scripts/mutation-test.py [START_INDEX]
+Every file is restored after each run, even on failure.
+"""
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+M = [
+    ("src/main.rs", "let ok = release.published_at < cutoff;", "let ok = release.published_at <= cutoff;", "check: release at cutoff counted as ok"),
+    ("src/main.rs", "return Ok(ExitCode::FAILURE);", "return Ok(ExitCode::SUCCESS);", "check: too-new exits 0"),
+    ("src/main.rs", "ExitCode::from(2)", "ExitCode::from(1)", "errors exit 1 instead of 2"),
+    ("src/main.rs", ".filter(|r| r.published_at < cutoff && constraints", ".filter(|r| r.published_at <= cutoff && constraints", "select: release at cutoff allowed"),
+    ("src/main.rs", ".filter(|r| r.published_at < cutoff && constraints.allows(&r.version))", ".filter(|r| r.published_at < cutoff)", "select: constraints ignored"),
+    ("src/main.rs", ".filter(|r| r.published_at < cutoff && constraints.allows(&r.version))", ".filter(|r| constraints.allows(&r.version))", "select: cutoff ignored"),
+    ("src/main.rs", "Some(l) if allowed.clone().any(|v| *v == l) => Some(l),", "Some(l) => Some(l),", "select: keeps locked version even if not allowed"),
+    ("src/main.rs", "let locked = current.as_deref().filter(|_| !upgrade);", "let locked = current.as_deref();", "lock --upgrade ignored"),
+    ("src/main.rs", "if changed {", "if true {", "lock rewrites unchanged file"),
+    ("src/main.rs", "hashes: vec![],\n            },\n        );\n        changed = true;", "hashes: lock.get(addr).map(|e| e.hashes.clone()).unwrap_or_default(),\n            },\n        );\n        changed = true;", "lock keeps stale hashes for a changed version"),
+    ("src/config.rs", "(Some(a), Some(b)) => Ok(a.min(b)),", "(Some(a), Some(b)) => Ok(a.max(b)),", "cutoff: looser setting wins"),
+    ("src/config.rs", "\"\" | \"d\" => Duration::try_days(n),", "\"d\" => Duration::try_days(n),", "age: bare number rejected"),
+    ("src/config.rs", "\"m\" => Duration::try_minutes(n),", "\"m\" => Duration::try_seconds(n),", "age: minutes parsed as seconds"),
+    ("src/config.rs", ".find(|p| p.is_file())", ".take(1).find(|p| p.is_file())", "config: parent dirs not searched"),
+    ("src/config.rs", "toml::Value::Datetime(d) => parse_date(&d.to_string()),", "toml::Value::Datetime(_) => bail!(\"x\"),", "config: unquoted TOML date rejected"),
+    ("src/constraint.rs", "Version::new(b.major, b.minor + 1, 0)", "Version::new(b.major + 1, 0, 0)", "~> x.y.z allows minor bumps"),
+    ("src/constraint.rs", "if !v.pre.is_empty() && !self.0", "if false && !self.0", "prereleases allowed by ranges"),
+    ("src/constraint.rs", "Op::Gt => v > b,", "Op::Gt => v >= b,", "> is >="),
+    ("src/constraint.rs", "Op::Lt => v < b,", "Op::Lt => v <= b,", "< is <="),
+    ("src/constraint.rs", "Op::Ne => v != b,", "Op::Ne => true,", "!= ignored"),
+    ("src/constraint.rs", "self.0.iter().all(|t| t.allows(v))", "self.0.iter().any(|t| t.allows(v)) || self.0.is_empty()", "any term instead of all"),
+    ("src/constraint.rs", "if segments > 3\n", "if segments > 4\n", "4-segment versions accepted"),
+    ("src/main.rs", "if excluded.contains(addr) {\n            println!(\"skip     {addr} {}\"", "if false {\n            println!(\"skip     {addr} {}\"", "check: exclude ignored"),
+    ("src/main.rs", "if excluded.contains(addr) {\n            println!(\"skip     {addr}\");", "if false {\n            println!(\"skip     {addr}\");", "lock: exclude ignored"),
+    ("src/lockfile.rs", "\"  version     = {:?}\\n  constraints = {c:?}\"", "\"  version = {:?}\\n  constraints = {c:?}\"", "render: no alignment"),
+    ("src/lockfile.rs", "(key, _) => bail!(\"{addr}: unexpected attribute {key:?}\"),", "_ => {}", "parse: unknown attributes silently dropped"),
+    ("src/lockfile.rs", "bail!(\"unexpected top-level attribute\");", "", "parse: top-level attributes dropped"),
+    ("src/tfconfig.rs", "if !hidden && path", "if path", "hidden .tf files read"),
+    ("src/tfconfig.rs", "dirs.push(root.join(module.dir));", "let _ = module;", "modules.json ignored"),
+    ("src/tfconfig.rs", "format!(\"registry.terraform.io/{s}\")", "s", "short source not normalized"),
+    ("src/tfconfig.rs", "let s = source.trim().to_lowercase();", "let s = source.trim().to_string();", "source case not normalized"),
+    ("src/tfconfig.rs", "format!(\"hashicorp/{name}\")", "name.to_string()", "missing source not defaulted"),
+    ("src/tfconfig.rs", "list.extend(version);", "", "version constraints dropped"),
+    ("src/registry.rs", "version: Version::parse(&i.attributes.version).ok()?,", "version: Version::parse(&i.attributes.version).unwrap(),", "registry: unparsable version panics"),
+]
+
+def cargo_test():
+    r = subprocess.run(["cargo", "test", "-q"], cwd=ROOT, capture_output=True, text=True)
+    return r.returncode
+
+survived = []
+START = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+for path, old, new, desc in M[START:]:
+    f = ROOT / path
+    orig = f.read_text()
+    assert orig.count(old) == 1, f"{desc}: pattern found {orig.count(old)} times"
+    f.write_text(orig.replace(old, new))
+    try:
+        code = cargo_test()
+    finally:
+        f.write_text(orig)
+    status = "killed  " if code != 0 else "SURVIVED"
+    if code == 0:
+        survived.append(desc)
+    print(f"{status} {path:<18} {desc}", flush=True)
+print(f"\n{len(M) - len(survived)}/{len(M)} mutants killed")

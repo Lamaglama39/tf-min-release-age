@@ -1,0 +1,290 @@
+//! Differential tests against a real `terraform` binary (needs `terraform` and `zip` on PATH).
+//!
+//! Terraform installs a fake provider from a local filesystem mirror, so no network is used.
+//! Run with `cargo test -- --ignored`.
+
+mod common;
+
+use common::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const ADDR: &str = "registry.terraform.io/test/dummy";
+
+/// Versions available in the mirror and the mock registry.
+const VERSIONS: &[&str] = &[
+    "0.9.0",
+    "1.0.0",
+    "1.0.5",
+    "1.1.0",
+    "1.2.0-beta1",
+    "1.2.0",
+    "1.10.0",
+    "2.0.0",
+    "2.1.0-rc1",
+    "3.0.0",
+];
+
+struct Env {
+    cli_config: PathBuf,
+}
+
+/// Builds a filesystem mirror with one fake package per version for the current platform.
+fn mirror(name: &str) -> Env {
+    let root = workdir(name);
+    let out = Command::new("terraform")
+        .args(["version", "-json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let platform = json["platform"].as_str().unwrap().to_string();
+    let pkg_dir = root.join("mirror/registry.terraform.io/test/dummy");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    for v in VERSIONS {
+        let stage = root.join(format!("stage/{v}"));
+        let exe = stage.join(format!("terraform-provider-dummy_v{v}"));
+        write(
+            &stage,
+            exe.file_name().unwrap().to_str().unwrap(),
+            "#!/bin/sh\nexit 1\n",
+        );
+        let zip = pkg_dir.join(format!("terraform-provider-dummy_{v}_{platform}.zip"));
+        let ok = Command::new("zip")
+            .arg("-qj")
+            .arg(&zip)
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    let cli_config = root.join("terraformrc");
+    let mirror = root.join("mirror");
+    write(
+        &root,
+        "terraformrc",
+        &format!(
+            "provider_installation {{\n  filesystem_mirror {{\n    path    = {:?}\n    include = [\"registry.terraform.io/test/*\"]\n  }}\n}}\n",
+            mirror.display().to_string()
+        ),
+    );
+    Env { cli_config }
+}
+
+fn terraform(env: &Env, dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new("terraform")
+        .args(args)
+        .args(["-input=false", "-no-color"])
+        .current_dir(dir)
+        .env("TF_CLI_CONFIG_FILE", &env.cli_config)
+        .env_remove("TF_PLUGIN_CACHE_DIR")
+        .env_remove("TF_DATA_DIR")
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+fn locked_version(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(".terraform.lock.hcl")).ok()?;
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("version"))?;
+    Some(line.split('"').nth(1)?.to_string())
+}
+
+fn main_tf(constraint: &str) -> String {
+    let version = if constraint.is_empty() {
+        String::new()
+    } else {
+        format!(", version = {constraint:?}")
+    };
+    format!(
+        "terraform {{\n  required_providers {{\n    dummy = {{ source = \"test/dummy\"{version} }}\n  }}\n}}\n"
+    )
+}
+
+fn clean(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(".terraform.lock.hcl"));
+    let _ = std::fs::remove_dir_all(dir.join(".terraform"));
+}
+
+fn old_registry() -> String {
+    let releases: Vec<(&str, &str)> = VERSIONS
+        .iter()
+        .map(|v| (*v, "2020-01-01T00:00:00Z"))
+        .collect();
+    registry(&[("test/dummy", provider_json(&releases))])
+}
+
+/// For every constraint, the version `lock` picks must equal the one `terraform init` picks
+/// (with no cutoff in effect), and `terraform init` must accept the lock file `lock` wrote.
+#[test]
+#[ignore = "needs terraform and zip"]
+fn lock_selects_the_same_version_as_terraform_for_every_constraint() {
+    let env = mirror("compat_constraints");
+    let dir = workdir("compat_constraints_project");
+    let reg = old_registry();
+    let constraints = [
+        "",
+        "1.0.5",
+        "= 1.0.5",
+        "=1.0.5",
+        "!= 3.0.0",
+        "> 1.0.0, < 1.1.0",
+        ">= 1.1",
+        ">=1.1,<2",
+        "< 2.0.0",
+        "<= 1.2",
+        "< 1.0",
+        "~> 1.0",
+        "~> 1.0.0",
+        "~> 1",
+        "~> 1.1",
+        "~> 1.2.0",
+        "~> 0.9",
+        "~> 2.0",
+        ">= 1.0, < 1.10",
+        "!= 2.0.0, ~> 2.0",
+        "= 1.2.0-beta1",
+        "1.2.0-beta1",
+        ">= 1.2.0-beta1",
+        "~> 2.1.0-rc1",
+        "> 3.0.0",
+    ];
+    let mut mismatches = Vec::new();
+    for c in constraints {
+        write(&dir, "main.tf", &main_tf(c));
+
+        clean(&dir);
+        let (tf_ok, tf_out) = terraform(&env, &dir, &["init", "-backend=false"]);
+        let tf_pick = tf_ok.then(|| locked_version(&dir)).flatten();
+
+        clean(&dir);
+        let r = run(&dir, &reg, &["lock", "--exclude-newer", "2099-01-01"]);
+        let our_pick = (r.code == 0).then(|| locked_version(&dir)).flatten();
+
+        println!("{c:<20} terraform={tf_pick:<10?} tf-min-release-age={our_pick:?}");
+        if tf_pick != our_pick {
+            mismatches.push(format!(
+                "{c:?}: terraform={tf_pick:?} tf-min-release-age={our_pick:?}\n{tf_out}{}",
+                r.stderr
+            ));
+            continue;
+        }
+        if our_pick.is_none() {
+            continue;
+        }
+        // terraform init は lock が書いた version だけのエントリーをそのまま使い、hashes を補う
+        let (ok, out) = terraform(&env, &dir, &["init", "-backend=false"]);
+        assert!(ok, "{c:?}: terraform init rejected our lock file:\n{out}");
+        assert!(
+            out.contains("Reusing previous version of test/dummy"),
+            "{c:?}:\n{out}"
+        );
+        assert_eq!(locked_version(&dir), our_pick, "{c:?}");
+        let written = std::fs::read_to_string(dir.join(".terraform.lock.hcl")).unwrap();
+        assert!(
+            written.contains("h1:"),
+            "{c:?}: hashes recorded:\n{written}"
+        );
+
+        // terraform が書き直したロックファイルを読めて、変更しないこと
+        let r = run(&dir, &reg, &["lock", "--exclude-newer", "2099-01-01"]);
+        assert_eq!(r.code, 0, "{c:?}: {}", r.stderr);
+        let again = std::fs::read_to_string(dir.join(".terraform.lock.hcl")).unwrap();
+        assert_eq!(
+            again, written,
+            "{c:?}: lock rewrote a terraform-written file"
+        );
+        let r = run(&dir, &reg, &["check", "--exclude-newer", "2099-01-01"]);
+        assert_eq!(r.code, 0, "{c:?}: {}{}", r.stdout, r.stderr);
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatch(es):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}
+
+/// Constraints from a local child module are combined the same way Terraform combines them.
+#[test]
+#[ignore = "needs terraform and zip"]
+fn lock_combines_child_module_constraints_like_terraform() {
+    let env = mirror("compat_modules");
+    let dir = workdir("compat_modules_project");
+    let reg = old_registry();
+    write(
+        &dir,
+        "main.tf",
+        &(main_tf("~> 1.0") + "module \"child\" {\n  source = \"./child\"\n}\n"),
+    );
+    write(&dir, "child/main.tf", &main_tf("< 1.2"));
+
+    let (ok, out) = terraform(&env, &dir, &["init", "-backend=false"]);
+    assert!(ok, "{out}");
+    let tf_pick = locked_version(&dir);
+    assert_eq!(tf_pick.as_deref(), Some("1.1.0"));
+
+    // terraform init が作った modules.json を使い、ロックファイルなしの状態から選び直す
+    std::fs::remove_file(dir.join(".terraform.lock.hcl")).unwrap();
+    let r = run(&dir, &reg, &["lock", "--exclude-newer", "2099-01-01"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(locked_version(&dir), tf_pick);
+}
+
+/// The full workflow: lock -> init installs the old version -> init -upgrade sneaks in a new one
+/// -> check fails -> lock rolls it back -> init installs the old version again.
+#[test]
+#[ignore = "needs terraform and zip"]
+fn terraform_installs_what_lock_picked_and_check_catches_init_upgrade() {
+    let env = mirror("compat_workflow");
+    let dir = workdir("compat_workflow_project");
+    let mut releases: Vec<(&str, &str)> = VERSIONS
+        .iter()
+        .map(|v| (*v, "2020-01-01T00:00:00Z"))
+        .collect();
+    // 3.0.0 だけ基準日より後に公開されたことにする
+    releases.last_mut().unwrap().1 = "2026-12-06T00:00:00Z";
+    let reg = registry(&[("test/dummy", provider_json(&releases))]);
+    write(&dir, "main.tf", &main_tf(">= 1.0"));
+    write(
+        &dir,
+        ".tf-min-release-age.toml",
+        "exclude-newer = 2026-12-05\n",
+    );
+
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(locked_version(&dir).as_deref(), Some("2.0.0"));
+
+    let (ok, out) = terraform(&env, &dir, &["init", "-backend=false"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Installing test/dummy v2.0.0"), "{out}");
+    assert_eq!(run(&dir, &reg, &["check"]).code, 0);
+
+    let (ok, out) = terraform(&env, &dir, &["init", "-backend=false", "-upgrade"]);
+    assert!(ok, "{out}");
+    assert_eq!(locked_version(&dir).as_deref(), Some("3.0.0"));
+    let r = run(&dir, &reg, &["check"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(
+        r.stdout.contains(&format!("TOO NEW  {ADDR} 3.0.0")),
+        "{}",
+        r.stdout
+    );
+
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout
+            .contains(&format!("update   {ADDR} 3.0.0 -> 2.0.0")),
+        "{}",
+        r.stdout
+    );
+    let (ok, out) = terraform(&env, &dir, &["init", "-backend=false"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Installing test/dummy v2.0.0"), "{out}");
+    assert_eq!(run(&dir, &reg, &["check"]).code, 0);
+}

@@ -40,7 +40,12 @@ impl Config {
         let by_age = self
             .min_release_age
             .as_deref()
-            .map(|s| parse_age(s).map(|d| now - d))
+            .map(|s| {
+                parse_age(s).and_then(|d| {
+                    now.checked_sub_signed(d)
+                        .with_context(|| format!("min-release-age {s:?} is too large"))
+                })
+            })
             .transpose()?;
         let by_date = self
             .exclude_newer
@@ -76,14 +81,16 @@ pub fn parse_age(s: &str) -> Result<Duration> {
     let n: i64 = num
         .parse()
         .with_context(|| format!("invalid min-release-age {s:?}"))?;
-    Ok(match unit.trim() {
-        "s" => Duration::seconds(n),
-        "m" => Duration::minutes(n),
-        "h" => Duration::hours(n),
-        "" | "d" => Duration::days(n),
-        "w" => Duration::weeks(n),
+    // 大きすぎる値で chrono がパニックしないよう、try_* でエラーにする
+    let d = match unit.trim() {
+        "s" => Duration::try_seconds(n),
+        "m" => Duration::try_minutes(n),
+        "h" => Duration::try_hours(n),
+        "" | "d" => Duration::try_days(n),
+        "w" => Duration::try_weeks(n),
         _ => bail!("invalid min-release-age {s:?} (use s, m, h, d or w)"),
-    })
+    };
+    d.with_context(|| format!("min-release-age {s:?} is too large"))
 }
 
 /// Parses an RFC 3339 timestamp or a `YYYY-MM-DD` date (midnight UTC).
@@ -100,30 +107,134 @@ pub fn parse_date(s: &str) -> Result<DateTime<Utc>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_ages() {
-        assert_eq!(parse_age("7d").unwrap(), Duration::days(7));
-        assert_eq!(parse_age("3").unwrap(), Duration::days(3));
-        assert_eq!(parse_age("12h").unwrap(), Duration::hours(12));
-        assert_eq!(parse_age("2w").unwrap(), Duration::weeks(2));
-        assert!(parse_age("7 days").is_err());
-        assert!(parse_age("d").is_err());
+    fn at(s: &str) -> DateTime<Utc> {
+        parse_date(s).unwrap()
     }
 
     #[test]
-    fn cutoff_takes_the_stricter_setting() {
-        let now = parse_date("2026-12-08T00:00:00Z").unwrap();
+    fn age_accepts_every_unit_and_bare_days() {
+        let cases = [
+            ("30s", Duration::seconds(30)),
+            ("15m", Duration::minutes(15)),
+            ("12h", Duration::hours(12)),
+            ("7d", Duration::days(7)),
+            ("3", Duration::days(3)),
+            ("2w", Duration::weeks(2)),
+            ("0d", Duration::zero()),
+            (" 7d ", Duration::days(7)),
+        ];
+        for (input, want) in cases {
+            assert_eq!(parse_age(input).unwrap(), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn age_rejects_invalid_input() {
+        for input in ["", "d", "7 days", "7y", "-1d", "1.5d", "7dd"] {
+            assert!(parse_age(input).is_err(), "{input:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn age_overflow_is_an_error_not_a_panic() {
+        assert!(parse_age("99999999999999999999d").is_err());
+        assert!(parse_age("9999999999999w").is_err());
+        let cfg = Config {
+            min_release_age: Some("106751991167d".into()),
+            ..Config::default()
+        };
+        assert!(cfg.cutoff(at("2026-12-08")).is_err());
+    }
+
+    #[test]
+    fn date_accepts_plain_dates_and_rfc3339() {
+        assert_eq!(at("2026-12-05").to_rfc3339(), "2026-12-05T00:00:00+00:00");
+        assert_eq!(
+            at("2026-12-05T09:00:00+09:00"),
+            at("2026-12-05T00:00:00Z"),
+            "offsets are converted to UTC"
+        );
+    }
+
+    #[test]
+    fn date_rejects_invalid_input() {
+        for input in [
+            "2026-13-01",
+            "2026/12/05",
+            "2026-12-05T00:00:00",
+            "yesterday",
+            "",
+        ] {
+            assert!(parse_date(input).is_err(), "{input:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn cutoff_from_min_release_age_is_relative_to_now() {
+        let cfg: Config = toml::from_str("min-release-age = \"7d\"").unwrap();
+        assert_eq!(cfg.cutoff(at("2026-12-08")).unwrap(), at("2026-12-01"));
+    }
+
+    #[test]
+    fn cutoff_accepts_quoted_and_unquoted_toml_dates() {
+        let now = at("2026-12-08");
+        for text in [
+            "exclude-newer = \"2026-12-05\"",
+            "exclude-newer = 2026-12-05",
+            "exclude-newer = 2026-12-05T00:00:00Z",
+            "exclude-newer = 2026-12-05T09:00:00+09:00",
+        ] {
+            let cfg: Config = toml::from_str(text).unwrap();
+            assert_eq!(cfg.cutoff(now).unwrap(), at("2026-12-05"), "{text}");
+        }
+    }
+
+    #[test]
+    fn cutoff_rejects_toml_values_that_are_not_utc_dates() {
+        let now = at("2026-12-08");
+        for text in [
+            "exclude-newer = 20261205",
+            "exclude-newer = 2026-12-05T00:00:00",
+        ] {
+            let cfg: Config = toml::from_str(text).unwrap();
+            assert!(cfg.cutoff(now).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn cutoff_takes_the_stricter_of_both_settings() {
+        let now = at("2026-12-08");
         let cfg: Config =
             toml::from_str("min-release-age = \"1d\"\nexclude-newer = 2026-12-05").unwrap();
-        assert_eq!(cfg.cutoff(now).unwrap(), parse_date("2026-12-05").unwrap());
+        assert_eq!(
+            cfg.cutoff(now).unwrap(),
+            at("2026-12-05"),
+            "date is stricter"
+        );
         let cfg: Config =
-            toml::from_str("min-release-age = \"7d\"\nexclude-newer = \"2026-12-05\"").unwrap();
-        assert_eq!(cfg.cutoff(now).unwrap(), parse_date("2026-12-01").unwrap());
-        assert!(Config::default().cutoff(now).is_err());
+            toml::from_str("min-release-age = \"7d\"\nexclude-newer = 2026-12-05").unwrap();
+        assert_eq!(
+            cfg.cutoff(now).unwrap(),
+            at("2026-12-01"),
+            "age is stricter"
+        );
     }
 
     #[test]
-    fn rejects_unknown_keys() {
+    fn cutoff_requires_at_least_one_setting() {
+        assert!(Config::default().cutoff(at("2026-12-08")).is_err());
+    }
+
+    #[test]
+    fn config_rejects_unknown_keys_and_wrong_types() {
         assert!(toml::from_str::<Config>("minimum-release-age = \"7d\"").is_err());
+        assert!(toml::from_str::<Config>("min-release-age = 7").is_err());
+        assert!(toml::from_str::<Config>("exclude = \"hashicorp/aws\"").is_err());
+    }
+
+    #[test]
+    fn exclude_defaults_to_empty() {
+        let cfg: Config = toml::from_str("min-release-age = \"7d\"").unwrap();
+        assert!(cfg.exclude.is_empty());
     }
 }

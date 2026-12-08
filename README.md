@@ -66,3 +66,7 @@ listed in `.terraform/modules/modules.json`.
 - `*.tf.json` files and providers used without a `required_providers` entry are not read.
   `check` still catches them once they are in the lock file.
 - `terraform init -upgrade` bypasses this tool. Run `check` in CI.
+
+## Testing
+
+See [TESTING.md](TESTING.md).

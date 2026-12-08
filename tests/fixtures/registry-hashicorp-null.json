@@ -1,0 +1,360 @@
+{
+ "data": {
+  "type": "providers",
+  "id": "391",
+  "attributes": {
+   "alias": "null",
+   "description": "Provides constructs that intentionally do nothing \u2013 useful in various situations to help orchestrate tricky behavior or work around limitations.",
+   "downloads": 2878251395,
+   "featured": false,
+   "full-name": "hashicorp/null",
+   "logo-url": "/images/providers/hashicorp.svg",
+   "name": "null",
+   "namespace": "hashicorp",
+   "owner-name": "hashicorp",
+   "robots-noindex": false,
+   "source": "https://github.com/hashicorp/terraform-provider-null",
+   "tier": "official",
+   "unlisted": false,
+   "warning": ""
+  },
+  "relationships": {
+   "provider-versions": {
+    "data": [
+     {
+      "id": "2534",
+      "type": "provider-versions"
+     },
+     {
+      "id": "2532",
+      "type": "provider-versions"
+     },
+     {
+      "id": "2533",
+      "type": "provider-versions"
+     },
+     {
+      "id": "2540",
+      "type": "provider-versions"
+     },
+     {
+      "id": "2672",
+      "type": "provider-versions"
+     },
+     {
+      "id": "2727",
+      "type": "provider-versions"
+     },
+     {
+      "id": "6153",
+      "type": "provider-versions"
+     },
+     {
+      "id": "9460",
+      "type": "provider-versions"
+     },
+     {
+      "id": "21525",
+      "type": "provider-versions"
+     },
+     {
+      "id": "29514",
+      "type": "provider-versions"
+     },
+     {
+      "id": "30342",
+      "type": "provider-versions"
+     },
+     {
+      "id": "45496",
+      "type": "provider-versions"
+     },
+     {
+      "id": "59862",
+      "type": "provider-versions"
+     },
+     {
+      "id": "68652",
+      "type": "provider-versions"
+     },
+     {
+      "id": "70204",
+      "type": "provider-versions"
+     },
+     {
+      "id": "96616",
+      "type": "provider-versions"
+     },
+     {
+      "id": "105608",
+      "type": "provider-versions"
+     },
+     {
+      "id": "108650",
+      "type": "provider-versions"
+     }
+    ],
+    "links": {
+     "related": "/v2/providers/391/provider-versions"
+    }
+   }
+  },
+  "links": {
+   "self": "/v2/providers/391"
+  }
+ },
+ "included": [
+  {
+   "type": "provider-versions",
+   "id": "2534",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 189243,
+    "published-at": "2017-07-12T17:46:00Z",
+    "tag": "v0.1.0",
+    "version": "0.1.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2534"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "2672",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 456561,
+    "published-at": "2019-04-11T23:12:14Z",
+    "tag": "v2.1.1",
+    "version": "2.1.1"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2672"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "6153",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 47953000,
+    "published-at": "2020-10-08T20:31:32Z",
+    "tag": "v3.0.0",
+    "version": "3.0.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/6153"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "30342",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 278810631,
+    "published-at": "2022-11-17T15:25:34Z",
+    "tag": "v3.2.1",
+    "version": "3.2.1"
+   },
+   "links": {
+    "self": "/v2/provider-versions/30342"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "96616",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 306871744,
+    "published-at": "2026-05-13T08:16:04Z",
+    "tag": "v3.3.0",
+    "version": "3.3.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/96616"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "105608",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 85216126,
+    "published-at": "2026-08-14T14:00:18Z",
+    "tag": "v3.3.1",
+    "version": "3.3.1"
+   },
+   "links": {
+    "self": "/v2/provider-versions/105608"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "2540",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 6848889,
+    "published-at": "2019-02-27T20:23:00Z",
+    "tag": "v2.1.0",
+    "version": "2.1.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2540"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "29514",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 18078504,
+    "published-at": "2022-10-25T14:50:52Z",
+    "tag": "v3.2.0",
+    "version": "3.2.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/29514"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "45496",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 320106753,
+    "published-at": "2023-11-20T14:25:25Z",
+    "tag": "v3.2.2",
+    "version": "3.2.2"
+   },
+   "links": {
+    "self": "/v2/provider-versions/45496"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "108650",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 269384406,
+    "published-at": "2026-09-10T15:58:55Z",
+    "tag": "v3.3.2",
+    "version": "3.3.2"
+   },
+   "links": {
+    "self": "/v2/provider-versions/108650"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "2532",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 194787,
+    "published-at": "2017-09-26T16:03:06Z",
+    "tag": "v1.0.0",
+    "version": "1.0.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2532"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "2727",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 180402819,
+    "published-at": "2019-04-30T20:36:38Z",
+    "tag": "v2.1.2",
+    "version": "2.1.2"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2727"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "9460",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 212596672,
+    "published-at": "2021-02-19T15:51:50Z",
+    "tag": "v3.1.0",
+    "version": "3.1.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/9460"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "59862",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 278118902,
+    "published-at": "2024-09-11T14:05:56Z",
+    "tag": "v3.2.3",
+    "version": "3.2.3"
+   },
+   "links": {
+    "self": "/v2/provider-versions/59862"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "2533",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 187640,
+    "published-at": "2019-02-27T17:57:10Z",
+    "tag": "v2.0.0",
+    "version": "2.0.0"
+   },
+   "links": {
+    "self": "/v2/provider-versions/2533"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "21525",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 196392545,
+    "published-at": "2022-03-16T15:33:08Z",
+    "tag": "v3.1.1",
+    "version": "3.1.1"
+   },
+   "links": {
+    "self": "/v2/provider-versions/21525"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "68652",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 1240597,
+    "published-at": "2025-03-27T16:44:01Z",
+    "tag": "v3.2.4-alpha.2",
+    "version": "3.2.4-alpha.2"
+   },
+   "links": {
+    "self": "/v2/provider-versions/68652"
+   }
+  },
+  {
+   "type": "provider-versions",
+   "id": "70204",
+   "attributes": {
+    "description": "terraform-provider-null",
+    "downloads": 675201564,
+    "published-at": "2025-04-22T14:52:17Z",
+    "tag": "v3.2.4",
+    "version": "3.2.4"
+   },
+   "links": {
+    "self": "/v2/provider-versions/70204"
+   }
+  }
+ ]
+}

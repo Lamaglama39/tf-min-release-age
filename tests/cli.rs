@@ -1,0 +1,728 @@
+//! Black-box tests of the binary against a mock Terraform Registry.
+
+mod common;
+
+use common::*;
+use std::path::Path;
+
+const AWS: &str = "registry.terraform.io/hashicorp/aws";
+const NULL: &str = "registry.terraform.io/hashicorp/null";
+
+fn aws_json() -> String {
+    provider_json(&[
+        ("5.99.0", "2026-06-01T00:00:00Z"),
+        ("6.74.0", "2026-11-23T23:04:55Z"),
+        ("6.75.0", "2026-12-03T20:04:31Z"),
+        ("6.76.0", "2026-12-06T00:00:00Z"),
+        ("7.0.0", "2026-11-30T00:00:00Z"),
+    ])
+}
+
+fn local_json() -> String {
+    provider_json(&[
+        ("2.9.0", "2026-05-13T08:43:36Z"),
+        ("2.9.1", "2026-09-10T15:54:56Z"),
+    ])
+}
+
+fn random_json() -> String {
+    provider_json(&[
+        ("3.8.1", "2026-01-27T15:47:57Z"),
+        ("3.9.0", "2026-05-13T08:00:00Z"),
+        ("3.9.1", "2026-09-11T00:00:00Z"),
+    ])
+}
+
+/// Registry knowing aws, local, null (real data) and random.
+fn full_registry() -> String {
+    registry(&[
+        ("hashicorp/aws", aws_json()),
+        ("hashicorp/local", local_json()),
+        ("hashicorp/null", real_null_json()),
+        ("hashicorp/random", random_json()),
+    ])
+}
+
+const AWS_AND_NULL_TF: &str = r#"terraform {
+  required_providers {
+    aws  = { source = "hashicorp/aws", version = "~> 6.0" }
+    null = { source = "hashicorp/null" }
+  }
+}
+"#;
+
+/// Matches the providers of `real_lock_file()`.
+const FIXTURE_TF: &str = r#"terraform {
+  required_providers {
+    local  = { source = "hashicorp/local", version = "~> 2.0" }
+    null   = { source = "hashicorp/null", version = ">= 3.0" }
+    random = { source = "hashicorp/random", version = "~> 3.0" }
+  }
+}
+"#;
+
+fn config(dir: &Path, toml: &str) {
+    write(dir, ".tf-min-release-age.toml", toml);
+}
+
+fn version_only(addr: &str, version: &str) -> String {
+    format!("provider \"{addr}\" {{\n  version = \"{version}\"\n}}\n")
+}
+
+/// Replaces the whole `provider "addr" { ... }` block in a lock file.
+fn replace_block(lock: &str, addr: &str, block: &str) -> String {
+    let start = lock.find(&format!("provider \"{addr}\" {{")).unwrap();
+    let end = start + lock[start..].find("\n}\n").unwrap() + 3;
+    format!("{}{block}{}", &lock[..start], &lock[end..])
+}
+
+// ---------------------------------------------------------------- lock
+
+#[test]
+fn lock_writes_the_newest_allowed_version_of_each_provider() {
+    let dir = workdir("lock_writes_newest");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // 6.76.0 は基準日より後、7.0.0 は制約外、null は実データの最新 3.3.2
+    let want = format!(
+        "# This file is maintained automatically by \"terraform init\".\n\
+         # Manual edits may be lost in future updates.\n\n{}\n{}",
+        version_only(AWS, "6.75.0"),
+        version_only(NULL, "3.3.2")
+    );
+    assert_eq!(read(&dir, ".terraform.lock.hcl"), want);
+    assert!(
+        r.stdout.contains("cutoff: 2026-12-05T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout
+            .contains(&format!("update   {AWS} (none) -> 6.75.0")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout
+            .contains(&format!("update   {NULL} (none) -> 3.3.2")),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn lock_never_picks_a_prerelease_from_real_registry_data() {
+    let dir = workdir("lock_no_prerelease");
+    // 3.2.4-alpha.2 (2025-03-27) は基準日より前だが、プレリリースなので選ばれない
+    config(&dir, "exclude-newer = 2025-04-01\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    null = { source = \"hashicorp/null\" }\n  }\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(read(&dir, ".terraform.lock.hcl").contains(&version_only(NULL, "3.2.3")));
+}
+
+#[test]
+fn lock_ignores_registry_versions_that_are_not_semver() {
+    let dir = workdir("lock_non_semver");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    odd = { source = \"acme/odd\" }\n  }\n}\n",
+    );
+    let reg = registry(&[(
+        "acme/odd",
+        provider_json(&[
+            ("1.0.0", "2020-01-01T00:00:00Z"),
+            ("2.0", "2020-02-01T00:00:00Z"),
+            ("latest", "2020-03-01T00:00:00Z"),
+        ]),
+    )]);
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        read(&dir, ".terraform.lock.hcl")
+            .contains(&version_only("registry.terraform.io/acme/odd", "1.0.0"))
+    );
+}
+
+#[test]
+fn lock_keeps_allowed_versions_and_leaves_the_file_byte_identical() {
+    let dir = workdir("lock_keeps");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, "main.tf", FIXTURE_TF);
+    write(&dir, ".terraform.lock.hcl", &real_lock_file());
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(read(&dir, ".terraform.lock.hcl"), real_lock_file());
+    assert_eq!(r.stdout.matches("keep     ").count(), 3, "{}", r.stdout);
+    assert!(!r.stdout.contains("wrote"), "{}", r.stdout);
+}
+
+#[test]
+fn lock_replaces_only_too_new_entries_and_preserves_the_rest_byte_for_byte() {
+    let dir = workdir("lock_replaces_too_new");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, "main.tf", FIXTURE_TF);
+    // null だけを基準日より後の 3.3.2 にしたロックファイル（terraform init -upgrade 後を想定）
+    let null_block = format!(
+        "provider \"{NULL}\" {{\n  version     = \"3.3.2\"\n  constraints = \">= 3.0.0\"\n  hashes = [\n    \"h1:x=\",\n  ]\n}}\n"
+    );
+    let too_new = replace_block(&real_lock_file(), NULL, &null_block);
+    write(&dir, ".terraform.lock.hcl", &too_new);
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let want = replace_block(&real_lock_file(), NULL, &version_only(NULL, "3.3.0"));
+    assert_eq!(read(&dir, ".terraform.lock.hcl"), want);
+    assert!(
+        r.stdout
+            .contains(&format!("update   {NULL} 3.3.2 -> 3.3.0")),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn lock_upgrade_reselects_versions_that_are_still_allowed() {
+    let dir = workdir("lock_upgrade");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, "main.tf", FIXTURE_TF);
+    write(&dir, ".terraform.lock.hcl", &real_lock_file());
+    let r = run(&dir, &full_registry(), &["lock", "--upgrade"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let lock = read(&dir, ".terraform.lock.hcl");
+    // random 3.8.1 -> 3.9.0（3.9.1 は基準日より後）。local と null は既に最新の許可版
+    assert!(
+        lock.contains(&version_only(
+            "registry.terraform.io/hashicorp/random",
+            "3.9.0"
+        )),
+        "{lock}"
+    );
+    assert!(
+        lock.contains("version     = \"2.9.0\""),
+        "local keeps its hashes: {lock}"
+    );
+    assert!(
+        lock.contains("version     = \"3.3.0\""),
+        "null keeps its hashes: {lock}"
+    );
+}
+
+#[test]
+fn lock_applies_constraints_from_modules_listed_in_modules_json() {
+    let dir = workdir("lock_modules");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\", version = \"~> 6.0\" }\n  }\n}\n",
+    );
+    write(
+        &dir,
+        "modules/child/main.tf",
+        "terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\", version = \">= 6.0\" }\n  }\n}\n",
+    );
+    write(
+        &dir,
+        ".terraform/modules/remote/main.tf",
+        "terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\", version = \"< 6.75\" }\n  }\n}\n",
+    );
+    let manifest = r#"{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"child","Source":"./modules/child","Dir":"modules/child"},{"Key":"remote","Source":"registry.terraform.io/x/y/aws","Version":"1.0.0","Dir":".terraform/modules/remote"}]}"#;
+    write(&dir, ".terraform/modules/modules.json", manifest);
+    let reg = full_registry();
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(read(&dir, ".terraform.lock.hcl").contains(&version_only(AWS, "6.74.0")));
+
+    // modules.json がなければ子モジュールの制約は効かない（制約の出どころの確認）
+    std::fs::remove_file(dir.join(".terraform/modules/modules.json")).unwrap();
+    let r = run(&dir, &reg, &["lock", "--upgrade"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(read(&dir, ".terraform.lock.hcl").contains(&version_only(AWS, "6.75.0")));
+}
+
+#[test]
+fn lock_reports_a_broken_modules_json() {
+    let dir = workdir("lock_broken_modules_json");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    write(&dir, ".terraform/modules/modules.json", "{");
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("modules.json"), "{}", r.stderr);
+}
+
+#[test]
+fn lock_reads_only_visible_tf_files() {
+    let dir = workdir("lock_visible_tf_only");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    // どれかを読んでしまうと aws が 6.74.0 になる、または構文エラーで失敗する
+    let pin = "terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\", version = \"= 6.74.0\" }\n  }\n}\n";
+    write(&dir, ".hidden.tf", pin);
+    write(&dir, "pin.tf.json", pin);
+    write(&dir, "pin.tfvars", pin);
+    write(&dir, "sub/pin.tf", pin);
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(read(&dir, ".terraform.lock.hcl").contains(&version_only(AWS, "6.75.0")));
+}
+
+#[test]
+fn lock_keeps_entries_for_providers_that_are_no_longer_required() {
+    let dir = workdir("lock_keeps_unrelated");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    let old = version_only("registry.terraform.io/hashicorp/old", "1.0.0");
+    write(&dir, ".terraform.lock.hcl", &old);
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(read(&dir, ".terraform.lock.hcl").contains(&old));
+}
+
+#[test]
+fn lock_skips_excluded_providers_without_contacting_the_registry() {
+    let dir = workdir("lock_excluded");
+    config(
+        &dir,
+        "exclude-newer = 2026-12-05\nexclude = [\"hashicorp/null\", \"Example.com/acme/private\"]\n",
+    );
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    aws     = { source = \"hashicorp/aws\", version = \"~> 6.0\" }\n    null    = { source = \"hashicorp/null\" }\n    private = { source = \"example.com/acme/private\" }\n  }\n}\n",
+    );
+    // null を問い合わせると 404 で失敗するレジストリ
+    let reg = registry(&[("hashicorp/aws", aws_json())]);
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let lock = read(&dir, ".terraform.lock.hcl");
+    assert!(lock.contains(&version_only(AWS, "6.75.0")));
+    assert!(
+        !lock.contains("null") && !lock.contains("private"),
+        "{lock}"
+    );
+    assert!(
+        r.stdout.contains(&format!("skip     {NULL}")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains("skip     example.com/acme/private"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn lock_fails_without_writing_anything_when_a_provider_has_no_allowed_release() {
+    let dir = workdir("lock_no_match");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    // aws の 6.76.0 は基準日より後。null は問題ないが、途中まで書き込まないことを確認する
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    aws  = { source = \"hashicorp/aws\", version = \"= 6.76.0\" }\n    null = { source = \"hashicorp/null\" }\n  }\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("no release matching"), "{}", r.stderr);
+    assert!(!dir.join(".terraform.lock.hcl").exists());
+
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.2.0"));
+    let r = run(&dir, &full_registry(), &["lock", "--upgrade"]);
+    assert_eq!(r.code, 2);
+    assert_eq!(
+        read(&dir, ".terraform.lock.hcl"),
+        version_only(NULL, "3.2.0")
+    );
+}
+
+#[test]
+fn lock_fails_when_no_required_providers_are_declared() {
+    let dir = workdir("lock_no_requirements");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", "resource \"null_resource\" \"x\" {}\n");
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("no required_providers"), "{}", r.stderr);
+}
+
+#[test]
+fn lock_fails_on_invalid_version_constraints() {
+    let dir = workdir("lock_bad_constraint");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\", version = \"latest\" }\n  }\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr.contains("invalid constraint \"latest\""),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn lock_fails_for_providers_outside_registry_terraform_io() {
+    let dir = workdir("lock_other_host");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    foo = { source = \"example.com/acme/foo\" }\n  }\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("add it to `exclude`"), "{}", r.stderr);
+}
+
+#[test]
+fn lock_fails_when_the_registry_does_not_know_the_provider() {
+    let dir = workdir("lock_unknown_provider");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(
+        &dir,
+        "main.tf",
+        "terraform {\n  required_providers {\n    nope = { source = \"hashicorp/nope\" }\n  }\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr.contains("/v2/providers/hashicorp/nope"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stderr.contains("404"), "{}", r.stderr);
+}
+
+#[test]
+fn lock_fails_on_a_lock_file_it_cannot_parse() {
+    let dir = workdir("lock_bad_lock_file");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    write(
+        &dir,
+        ".terraform.lock.hcl",
+        "provider \"x\" {\n  version = \"1.0.0\"\n  surprise = true\n}\n",
+    );
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains(".terraform.lock.hcl"), "{}", r.stderr);
+    assert!(
+        read(&dir, ".terraform.lock.hcl").contains("surprise"),
+        "file must not be rewritten"
+    );
+}
+
+// ---------------------------------------------------------------- check
+
+#[test]
+fn check_passes_when_every_locked_version_is_older_than_the_cutoff() {
+    let dir = workdir("check_passes");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, ".terraform.lock.hcl", &real_lock_file());
+    let r = run(&dir, &full_registry(), &["check"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains(&format!(
+            "ok       {NULL} 3.3.0 (published 2026-05-13T08:16:04Z)"
+        )),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(r.stdout.matches("ok       ").count(), 3, "{}", r.stdout);
+}
+
+#[test]
+fn check_fails_with_exit_code_1_and_lists_every_too_new_provider() {
+    let dir = workdir("check_fails");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    let lock = real_lock_file()
+        .replace("version     = \"2.9.0\"", "version     = \"2.9.1\"")
+        .replace("version     = \"3.3.0\"", "version     = \"3.3.2\"");
+    write(&dir, ".terraform.lock.hcl", &lock);
+    let r = run(&dir, &full_registry(), &["check"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains(
+            "TOO NEW  registry.terraform.io/hashicorp/local 2.9.1 (published 2026-09-10T15:54:56Z)"
+        ),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains(&format!(
+            "TOO NEW  {NULL} 3.3.2 (published 2026-09-10T15:58:55Z)"
+        )),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout
+            .contains("ok       registry.terraform.io/hashicorp/random 3.8.1"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stderr
+            .contains("2 provider(s) were published after the cutoff"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn check_treats_a_release_published_exactly_at_the_cutoff_as_too_new() {
+    let dir = workdir("check_boundary");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let reg = full_registry();
+    let r = run(
+        &dir,
+        &reg,
+        &["check", "--exclude-newer", "2026-05-13T08:16:04Z"],
+    );
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    let r = run(
+        &dir,
+        &reg,
+        &["check", "--exclude-newer", "2026-05-13T08:16:05Z"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+}
+
+#[test]
+fn check_skips_excluded_providers_without_contacting_the_registry() {
+    let dir = workdir("check_excluded");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"example.com/acme/private\"]\n",
+    );
+    write(
+        &dir,
+        ".terraform.lock.hcl",
+        &version_only("example.com/acme/private", "9.9.9"),
+    );
+    let r = run(&dir, &registry(&[]), &["check"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("skip     example.com/acme/private 9.9.9"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn check_fails_with_exit_code_2_on_errors() {
+    let reg = full_registry();
+    let cases = [
+        ("missing lock file", None, ".terraform.lock.hcl not found"),
+        (
+            "version not in the registry",
+            Some(version_only(NULL, "3.0.99")),
+            "3.0.99: not found in the registry",
+        ),
+        (
+            "version that is not semver",
+            Some(version_only(NULL, "latest")),
+            "registry.terraform.io/hashicorp/null",
+        ),
+        (
+            "provider outside registry.terraform.io",
+            Some(version_only("example.com/acme/foo", "1.0.0")),
+            "add it to `exclude`",
+        ),
+        (
+            "provider unknown to the registry",
+            Some(version_only(
+                "registry.terraform.io/hashicorp/nope",
+                "1.0.0",
+            )),
+            "404",
+        ),
+    ];
+    for (i, (name, lock, want)) in cases.into_iter().enumerate() {
+        let dir = workdir(&format!("check_errors_{i}"));
+        config(&dir, "exclude-newer = 2026-06-01\n");
+        if let Some(lock) = lock {
+            write(&dir, ".terraform.lock.hcl", &lock);
+        }
+        let r = run(&dir, &reg, &["check"]);
+        assert_eq!(r.code, 2, "{name}: {}", r.stdout);
+        assert!(r.stderr.contains(want), "{name}: {}", r.stderr);
+    }
+}
+
+// ---------------------------------------------------------------- config
+
+#[test]
+fn config_file_is_found_in_a_parent_directory() {
+    let root = workdir("config_parent");
+    config(&root, "exclude-newer = 2026-06-01\n");
+    let dir = root.join("envs/prod");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let r = run(&dir, &full_registry(), &["check"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("cutoff: 2026-06-01T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn the_nearest_config_file_wins() {
+    let root = workdir("config_nearest");
+    config(&root, "exclude-newer = 2020-01-01\n");
+    let dir = root.join("envs/prod");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let r = run(&dir, &full_registry(), &["check"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
+#[test]
+fn dir_flag_selects_the_terraform_directory_and_its_config() {
+    let root = workdir("config_dir_flag");
+    let dir = root.join("infra");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let r = run(&root, &full_registry(), &["check", "--dir", "infra"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("cutoff: 2026-06-01T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn config_flag_loads_an_explicit_file() {
+    let dir = workdir("config_flag");
+    write(&dir, "custom.toml", "exclude-newer = 2026-06-01\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let r = run(
+        &dir,
+        &full_registry(),
+        &["check", "--config", "custom.toml"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run(
+        &dir,
+        &full_registry(),
+        &["check", "--config", "missing.toml"],
+    );
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("missing.toml"), "{}", r.stderr);
+}
+
+#[test]
+fn cli_flags_override_the_config_file_key_by_key() {
+    let dir = workdir("config_override");
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.2"));
+    let reg = full_registry();
+    assert_eq!(run(&dir, &reg, &["check"]).code, 1);
+    let r = run(&dir, &reg, &["check", "--exclude-newer", "2026-12-05"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // フラグで上書きしなかった exclude-newer は残り、厳しい方が使われる
+    let r = run(&dir, &reg, &["check", "--min-release-age", "1d"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(
+        r.stdout.contains("cutoff: 2026-06-01T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn min_release_age_is_measured_from_now() {
+    let dir = workdir("config_age_now");
+    let reg = registry(&[(
+        "acme/clock",
+        provider_json(&[
+            ("1.0.0", "2020-01-01T00:00:00Z"),
+            ("2.0.0", "2099-01-01T00:00:00Z"),
+        ]),
+    )]);
+    let addr = "registry.terraform.io/acme/clock";
+    write(&dir, ".terraform.lock.hcl", &version_only(addr, "1.0.0"));
+    assert_eq!(
+        run(&dir, &reg, &["check", "--min-release-age", "30d"]).code,
+        0
+    );
+    assert_eq!(
+        run(&dir, &reg, &["check", "--min-release-age", "100000d"]).code,
+        1
+    );
+    write(&dir, ".terraform.lock.hcl", &version_only(addr, "2.0.0"));
+    assert_eq!(
+        run(&dir, &reg, &["check", "--min-release-age", "0d"]).code,
+        1
+    );
+}
+
+#[test]
+fn configuration_errors_exit_with_code_2() {
+    let reg = full_registry();
+    let cases = [
+        (
+            "no cutoff configured",
+            None,
+            vec![],
+            "neither min-release-age nor exclude-newer",
+        ),
+        (
+            "unknown key",
+            Some("minimum-release-age = \"7d\"\n"),
+            vec![],
+            "unknown field",
+        ),
+        (
+            "bad age",
+            Some("min-release-age = \"7 days\"\n"),
+            vec![],
+            "invalid min-release-age",
+        ),
+        (
+            "bad date",
+            Some("exclude-newer = \"12/05\"\n"),
+            vec![],
+            "invalid exclude-newer",
+        ),
+        (
+            "bad flag",
+            None,
+            vec!["--min-release-age", "soon"],
+            "invalid min-release-age",
+        ),
+        (
+            "huge age",
+            None,
+            vec!["--min-release-age", "9999999999999d"],
+            "too large",
+        ),
+    ];
+    for (i, (name, toml, flags, want)) in cases.into_iter().enumerate() {
+        let dir = workdir(&format!("config_errors_{i}"));
+        if let Some(toml) = toml {
+            config(&dir, toml);
+        }
+        write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+        let mut args = vec!["check"];
+        args.extend(flags);
+        let r = run(&dir, &reg, &args);
+        assert_eq!(r.code, 2, "{name}");
+        assert!(r.stderr.contains(want), "{name}: {}", r.stderr);
+    }
+}

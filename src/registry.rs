@@ -18,8 +18,6 @@ struct Response {
 
 #[derive(Deserialize)]
 struct Item {
-    #[serde(rename = "type")]
-    kind: String,
     attributes: Attributes,
 }
 
@@ -35,9 +33,11 @@ pub fn releases(addr: &str) -> Result<Vec<Release>> {
     let Some(("registry.terraform.io", path)) = addr.split_once('/') else {
         bail!("{addr}: only registry.terraform.io is supported; add it to `exclude` to skip it");
     };
+    // テストでモックサーバーに向けるため、接続先を環境変数で差し替えられるようにする
+    let base = std::env::var("TF_MIN_RELEASE_AGE_REGISTRY_URL")
+        .unwrap_or_else(|_| "https://registry.terraform.io".into());
     // v1 API には公開日がないので v2 API を使う
-    let url =
-        format!("https://registry.terraform.io/v2/providers/{path}?include=provider-versions");
+    let url = format!("{base}/v2/providers/{path}?include=provider-versions");
     let resp: Response = ureq::get(&url)
         .call()
         .and_then(|mut r| r.body_mut().read_json())
@@ -45,7 +45,7 @@ pub fn releases(addr: &str) -> Result<Vec<Release>> {
     Ok(resp
         .included
         .into_iter()
-        .filter(|i| i.kind == "provider-versions")
+        // semver でないバージョンは Terraform も選べないので読み飛ばす
         .filter_map(|i| {
             Some(Release {
                 version: Version::parse(&i.attributes.version).ok()?,

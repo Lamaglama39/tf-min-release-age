@@ -27,7 +27,11 @@ pub fn collect(root: &Path) -> Result<Requirements> {
             std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
         {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "tf") && path.is_file() {
+            // Terraform と同じく、. で始まるファイルは読まない
+            let hidden = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if !hidden && path.extension().is_some_and(|e| e == "tf") && path.is_file() {
                 let text = std::fs::read_to_string(&path)?;
                 collect_from_str(&text, &mut reqs)
                     .with_context(|| format!("parsing {}", path.display()))?;
@@ -111,39 +115,136 @@ pub fn collect_from_str(text: &str, reqs: &mut Requirements) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_required_providers() {
+    fn reqs(text: &str) -> Requirements {
         let mut reqs = Requirements::new();
-        collect_from_str(
+        collect_from_str(text, &mut reqs).unwrap();
+        reqs
+    }
+
+    #[test]
+    fn normalizes_source_addresses() {
+        let cases = [
+            ("hashicorp/aws", "registry.terraform.io/hashicorp/aws"),
+            ("HashiCorp/AWS", "registry.terraform.io/hashicorp/aws"),
+            (" hashicorp/aws ", "registry.terraform.io/hashicorp/aws"),
+            (
+                "registry.terraform.io/hashicorp/aws",
+                "registry.terraform.io/hashicorp/aws",
+            ),
+            ("example.com/acme/foo", "example.com/acme/foo"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(normalize(input), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn reads_source_and_version_from_object_syntax() {
+        let r = reqs(
             r#"
 terraform {
   required_version = ">= 1.5"
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = "~> 6.0"
+      source                = "hashicorp/aws"
+      version               = "~> 6.0"
+      configuration_aliases = [aws.west]
     }
-    random = { "source" = "registry.terraform.io/HashiCorp/random" }
-    null = ">= 3.0"
   }
 }
-resource "aws_s3_bucket" "b" {
-  bucket = "x-${var.env}"
-}
 "#,
-            &mut reqs,
-        )
-        .unwrap();
-        assert_eq!(reqs["registry.terraform.io/hashicorp/aws"], ["~> 6.0"]);
-        assert!(reqs["registry.terraform.io/hashicorp/random"].is_empty());
-        assert_eq!(reqs["registry.terraform.io/hashicorp/null"], [">= 3.0"]);
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(r["registry.terraform.io/hashicorp/aws"], ["~> 6.0"]);
     }
 
     #[test]
-    fn skips_unparsable_files_without_requirements() {
-        let mut reqs = Requirements::new();
-        collect_from_str("this is { not hcl", &mut reqs).unwrap();
-        assert!(reqs.is_empty());
-        assert!(collect_from_str("required_providers { not hcl", &mut reqs).is_err());
+    fn accepts_quoted_object_keys() {
+        let r = reqs(
+            r#"terraform {
+  required_providers {
+    random = { "source" = "hashicorp/random", "version" = "~> 3.0" }
+  }
+}"#,
+        );
+        assert_eq!(r["registry.terraform.io/hashicorp/random"], ["~> 3.0"]);
+    }
+
+    #[test]
+    fn defaults_source_to_hashicorp_namespace() {
+        let r = reqs(
+            r#"terraform {
+  required_providers {
+    null   = ">= 3.0"
+    random = { version = "~> 3.0" }
+  }
+}"#,
+        );
+        assert_eq!(r["registry.terraform.io/hashicorp/null"], [">= 3.0"]);
+        assert_eq!(r["registry.terraform.io/hashicorp/random"], ["~> 3.0"]);
+    }
+
+    #[test]
+    fn provider_without_version_is_unconstrained() {
+        let r = reqs(
+            r#"terraform {
+  required_providers {
+    local = { source = "hashicorp/local" }
+  }
+}"#,
+        );
+        assert!(r["registry.terraform.io/hashicorp/local"].is_empty());
+    }
+
+    #[test]
+    fn combines_constraints_across_terraform_blocks_and_aliases() {
+        let r = reqs(
+            r#"
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 6.0" }
+  }
+}
+terraform {
+  required_providers {
+    amazon = { source = "HashiCorp/aws", version = ">= 6.10" }
+  }
+}
+"#,
+        );
+        assert_eq!(
+            r["registry.terraform.io/hashicorp/aws"],
+            ["~> 6.0", ">= 6.10"]
+        );
+    }
+
+    #[test]
+    fn ignores_required_providers_outside_terraform_blocks() {
+        let r = reqs(
+            r#"
+resource "x" "y" {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "= 1.0.0" }
+  }
+}
+"#,
+        );
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_required_providers_entries() {
+        let mut r = Requirements::new();
+        let text = "terraform {\n  required_providers {\n    aws = var.x\n  }\n}\n";
+        let err = collect_from_str(text, &mut r).unwrap_err();
+        assert!(err.to_string().contains("expected an object"), "{err}");
+    }
+
+    #[test]
+    fn skips_unparsable_files_only_when_they_cannot_declare_providers() {
+        let mut r = Requirements::new();
+        collect_from_str("this is { not hcl", &mut r).unwrap();
+        assert!(r.is_empty());
+        assert!(collect_from_str("required_providers { not hcl", &mut r).is_err());
     }
 }

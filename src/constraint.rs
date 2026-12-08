@@ -116,53 +116,121 @@ fn parse_term(s: &str) -> Result<Term> {
 mod tests {
     use super::*;
 
-    fn ok(c: &str, v: &str) -> bool {
-        Constraints::parse(&[c])
+    fn allows(constraints: &[&str], v: &str) -> bool {
+        Constraints::parse(constraints)
             .unwrap()
             .allows(&Version::parse(v).unwrap())
     }
 
-    #[test]
-    fn operators() {
-        assert!(ok("1.2.3", "1.2.3"));
-        assert!(ok("= 1.2.3", "1.2.3"));
-        assert!(!ok("= 1.2.3", "1.2.4"));
-        assert!(ok("!= 1.2.3", "1.2.4"));
-        assert!(ok(">= 1.0, < 2.0", "1.9.9"));
-        assert!(!ok(">= 1.0, < 2.0", "2.0.0"));
-        assert!(ok("> 1.0.0", "1.0.1"));
-        assert!(ok("<= 1.0", "1.0.0"));
-        assert!(ok("", "9.9.9"));
+    /// Each row is (constraint, version, expected).
+    fn check_table(rows: &[(&str, &str, bool)]) {
+        for (c, v, want) in rows {
+            assert_eq!(allows(&[c], v), *want, "{c:?} allows {v}?");
+        }
     }
 
     #[test]
-    fn pessimistic() {
-        assert!(ok("~> 1.2.3", "1.2.9"));
-        assert!(!ok("~> 1.2.3", "1.3.0"));
-        assert!(!ok("~> 1.2.3", "1.2.2"));
-        assert!(ok("~> 1.2", "1.9.0"));
-        assert!(!ok("~> 1.2", "2.0.0"));
-        assert!(!ok("~> 1.2", "1.1.0"));
-        assert!(ok("~> 6", "6.75.0"));
-        assert!(!ok("~> 6", "7.0.0"));
+    fn exact_and_not_equal() {
+        check_table(&[
+            ("1.2.3", "1.2.3", true),
+            ("1.2.3", "1.2.4", false),
+            ("= 1.2.3", "1.2.3", true),
+            ("=1.2.3", "1.2.3", true),
+            ("= 1.2", "1.2.0", true),
+            ("= 1.2", "1.2.1", false),
+            ("!= 1.2.3", "1.2.3", false),
+            ("!= 1.2.3", "1.2.4", true),
+        ]);
     }
 
     #[test]
-    fn prerelease_only_on_exact_match() {
-        assert!(!ok(">= 1.0", "2.0.0-beta1"));
-        assert!(ok("= 2.0.0-beta1", "2.0.0-beta1"));
+    fn comparison_operators_including_boundaries() {
+        check_table(&[
+            ("> 1.0.0", "1.0.0", false),
+            ("> 1.0.0", "1.0.1", true),
+            (">= 1.0", "1.0.0", true),
+            (">= 1.0", "0.9.9", false),
+            ("< 2.0.0", "2.0.0", false),
+            ("< 2.0.0", "1.99.99", true),
+            ("<= 1.0", "1.0.0", true),
+            ("<= 1.0", "1.0.1", false),
+            (">=1.0", "1.0.0", true),
+            ("<2", "1.9.0", true),
+        ]);
     }
 
     #[test]
-    fn combines_modules() {
-        let c = Constraints::parse(&["~> 6.0", ">= 6.10"]).unwrap();
-        assert!(c.allows(&Version::new(6, 10, 0)));
+    fn versions_compare_numerically_not_lexically() {
+        check_table(&[("> 1.9.0", "1.10.0", true), ("< 1.10", "1.9.0", true)]);
+    }
+
+    #[test]
+    fn pessimistic_with_three_segments_allows_patch_updates_only() {
+        check_table(&[
+            ("~> 1.2.3", "1.2.2", false),
+            ("~> 1.2.3", "1.2.3", true),
+            ("~> 1.2.3", "1.2.99", true),
+            ("~> 1.2.3", "1.3.0", false),
+        ]);
+    }
+
+    #[test]
+    fn pessimistic_with_one_or_two_segments_allows_minor_updates() {
+        check_table(&[
+            ("~> 1.2", "1.1.9", false),
+            ("~> 1.2", "1.2.0", true),
+            ("~> 1.2", "1.99.0", true),
+            ("~> 1.2", "2.0.0", false),
+            ("~> 1", "0.9.0", false),
+            ("~> 1", "1.0.0", true),
+            ("~> 1", "1.99.0", true),
+            ("~> 1", "2.0.0", false),
+            ("~> 0.9", "0.9.0", true),
+            ("~> 0.9", "0.10.0", true),
+            ("~> 0.9", "1.0.0", false),
+        ]);
+    }
+
+    #[test]
+    fn prerelease_is_selected_only_by_exact_match() {
+        check_table(&[
+            (">= 1.0", "2.0.0-beta1", false),
+            ("~> 2.0", "2.1.0-rc1", false),
+            ("!= 1.0.0", "2.0.0-beta1", false),
+            ("= 2.0.0-beta1", "2.0.0-beta1", true),
+            ("2.0.0-beta1", "2.0.0-beta1", true),
+            ("= 2.0.0-beta1", "2.0.0-beta2", false),
+            ("= 2.0.0-beta-2", "2.0.0-beta-2", true),
+        ]);
+    }
+
+    #[test]
+    fn empty_constraints_allow_any_release() {
+        assert!(allows(&[], "9.9.9"));
+        assert!(allows(&[""], "9.9.9"));
+        assert!(allows(&[" , "], "9.9.9"));
+        assert!(!allows(&[], "1.0.0-beta1"));
+    }
+
+    #[test]
+    fn every_term_of_every_module_must_hold() {
+        let c = Constraints::parse(&["~> 6.0", ">= 6.10, != 6.11.0"]).unwrap();
         assert!(!c.allows(&Version::new(6, 9, 0)));
+        assert!(c.allows(&Version::new(6, 10, 0)));
+        assert!(!c.allows(&Version::new(6, 11, 0)));
+        assert!(c.allows(&Version::new(6, 12, 0)));
+        assert!(!c.allows(&Version::new(7, 0, 0)));
     }
 
     #[test]
-    fn rejects_garbage() {
-        assert!(Constraints::parse(&["latest"]).is_err());
-        assert!(Constraints::parse(&[">= 1.x"]).is_err());
+    fn rejects_invalid_constraints() {
+        for c in [
+            "latest", ">= 1.x", "1.2.3.4", ">=", "~>", "> v1.0", "1..2", ">> 1.0",
+        ] {
+            assert!(
+                Constraints::parse(&[c]).is_err(),
+                "{c:?} should be rejected"
+            );
+        }
     }
 }

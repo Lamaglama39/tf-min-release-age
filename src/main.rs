@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_newest_before_cutoff() {
+    fn picks_the_newest_release_published_before_the_cutoff() {
         assert_eq!(
             pick("~> 6.0", "2026-12-05", None).as_deref(),
             Some("6.75.0")
@@ -228,24 +228,72 @@ mod tests {
             Some("6.74.0")
         );
         assert_eq!(
+            pick("~> 6.0", "2099-01-01", None).as_deref(),
+            Some("6.76.0")
+        );
+    }
+
+    #[test]
+    fn a_release_published_exactly_at_the_cutoff_is_rejected() {
+        let at = "2026-12-03T20:04:31Z";
+        assert_eq!(pick("", at, None).as_deref(), Some("6.74.0"));
+        assert_eq!(
+            pick("", "2026-12-03T20:04:32Z", None).as_deref(),
+            Some("6.75.0")
+        );
+    }
+
+    #[test]
+    fn constraints_and_cutoff_both_apply() {
+        assert_eq!(
             pick("< 6.74", "2026-12-05", None).as_deref(),
             Some("6.73.0")
         );
+        assert_eq!(pick("= 6.76.0", "2026-12-05", None), None);
         assert_eq!(pick("~> 6.0", "2026-01-01", None), None);
     }
 
     #[test]
-    fn keeps_allowed_lock_and_replaces_too_new_one() {
+    fn prereleases_are_not_picked_unless_requested_exactly() {
+        assert_eq!(pick(">= 6.0", "2026-11-05", None), None);
+        assert_eq!(
+            pick("= 7.0.0-beta1", "2026-11-05", None).as_deref(),
+            Some("7.0.0-beta1")
+        );
+    }
+
+    #[test]
+    fn keeps_a_locked_version_that_is_still_allowed() {
         assert_eq!(
             pick("~> 6.0", "2026-12-05", Some("6.73.0")).as_deref(),
             Some("6.73.0")
         );
+    }
+
+    #[test]
+    fn replaces_a_locked_version_that_is_too_new() {
         assert_eq!(
             pick("~> 6.0", "2026-12-05", Some("6.76.0")).as_deref(),
             Some("6.75.0")
         );
+    }
+
+    #[test]
+    fn replaces_a_locked_version_that_violates_the_constraints() {
         assert_eq!(
             pick("~> 6.74", "2026-12-05", Some("6.73.0")).as_deref(),
+            Some("6.75.0")
+        );
+    }
+
+    #[test]
+    fn replaces_a_locked_version_missing_from_the_registry_or_unparsable() {
+        assert_eq!(
+            pick("~> 6.0", "2026-12-05", Some("6.70.0")).as_deref(),
+            Some("6.75.0")
+        );
+        assert_eq!(
+            pick("~> 6.0", "2026-12-05", Some("not-a-version")).as_deref(),
             Some("6.75.0")
         );
     }

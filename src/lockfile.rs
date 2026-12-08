@@ -109,60 +109,124 @@ pub fn render(lock: &Lock) -> String {
 mod tests {
     use super::*;
 
-    // terraform init が実際に出力した内容
-    const SAMPLE: &str = r#"# This file is maintained automatically by "terraform init".
-# Manual edits may be lost in future updates.
+    /// A lock file written by `terraform init` (Terraform 1.16) during manual testing.
+    const REAL: &str = include_str!("../tests/fixtures/terraform.lock.hcl");
 
-provider "registry.terraform.io/hashicorp/aws" {
-  version     = "6.74.0"
-  constraints = "~> 6.0"
-  hashes = [
-    "h1:abc=",
-    "zh:0123",
-  ]
-}
-
-provider "registry.terraform.io/hashicorp/null" {
-  version     = "3.2.1"
-  constraints = ">= 3.0.0"
-  hashes = [
-    "h1:ydA0/SNRVB1o95btfshvYsmxA+jZFRZcvKzZSB+4S1M=",
-  ]
-}
-"#;
-
-    #[test]
-    fn round_trips_terraform_output() {
-        let lock = parse(SAMPLE).unwrap();
-        assert_eq!(lock.len(), 2);
-        assert_eq!(
-            lock["registry.terraform.io/hashicorp/aws"].version,
-            "6.74.0"
-        );
-        assert_eq!(render(&lock), SAMPLE);
+    fn entry(version: &str, constraints: Option<&str>, hashes: &[&str]) -> Entry {
+        Entry {
+            version: version.into(),
+            constraints: constraints.map(Into::into),
+            hashes: hashes.iter().map(|h| h.to_string()).collect(),
+        }
     }
 
     #[test]
-    fn renders_version_only_entry() {
+    fn parses_a_real_terraform_lock_file() {
+        let lock = parse(REAL).unwrap();
+        assert_eq!(
+            lock.keys().collect::<Vec<_>>(),
+            [
+                "registry.terraform.io/hashicorp/local",
+                "registry.terraform.io/hashicorp/null",
+                "registry.terraform.io/hashicorp/random",
+            ]
+        );
+        let random = &lock["registry.terraform.io/hashicorp/random"];
+        assert_eq!(random.version, "3.8.1");
+        assert_eq!(random.constraints.as_deref(), Some("~> 3.0, < 3.9.0"));
+        assert_eq!(random.hashes.len(), 13);
+        assert!(random.hashes[0].starts_with("h1:"));
+    }
+
+    #[test]
+    fn renders_a_real_terraform_lock_file_byte_for_byte() {
+        assert_eq!(render(&parse(REAL).unwrap()), REAL);
+    }
+
+    #[test]
+    fn renders_each_combination_of_optional_attributes() {
+        let cases = [
+            (entry("1.0.0", None, &[]), "  version = \"1.0.0\"\n"),
+            (
+                entry("1.0.0", Some(">= 1.0.0"), &[]),
+                "  version     = \"1.0.0\"\n  constraints = \">= 1.0.0\"\n",
+            ),
+            (
+                entry("1.0.0", None, &["h1:a="]),
+                "  version = \"1.0.0\"\n  hashes = [\n    \"h1:a=\",\n  ]\n",
+            ),
+        ];
+        for (e, body) in cases {
+            let mut lock = Lock::new();
+            lock.insert("registry.terraform.io/a/b".into(), e);
+            let text = render(&lock);
+            let want = format!("\nprovider \"registry.terraform.io/a/b\" {{\n{body}}}\n");
+            assert!(text.ends_with(&want), "got:\n{text}");
+            assert_eq!(parse(&text).unwrap(), lock, "round trip");
+        }
+    }
+
+    #[test]
+    fn renders_providers_sorted_by_address() {
         let mut lock = Lock::new();
         lock.insert(
-            "registry.terraform.io/hashicorp/null".into(),
-            Entry {
-                version: "3.2.0".into(),
-                constraints: None,
-                hashes: vec![],
-            },
+            "registry.terraform.io/z/z".into(),
+            entry("1.0.0", None, &[]),
+        );
+        lock.insert(
+            "registry.terraform.io/a/a".into(),
+            entry("1.0.0", None, &[]),
         );
         let text = render(&lock);
-        assert!(text.ends_with(
-            "\nprovider \"registry.terraform.io/hashicorp/null\" {\n  version = \"3.2.0\"\n}\n"
-        ));
-        assert_eq!(parse(&text).unwrap(), lock);
+        assert!(text.find("a/a").unwrap() < text.find("z/z").unwrap());
     }
 
     #[test]
-    fn rejects_unknown_content() {
-        assert!(parse("foo \"bar\" {}").is_err());
-        assert!(parse("provider \"x\" {\n  version = \"1.0.0\"\n  extra = 1\n}").is_err());
+    fn empty_lock_renders_only_the_header() {
+        let text = render(&Lock::new());
+        assert!(text.starts_with("# This file is maintained automatically"));
+        assert!(parse(&text).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_content_it_would_otherwise_drop() {
+        let cases = [
+            ("module \"x\" {}", "unexpected block \"module\""),
+            (
+                "provider \"a\" \"b\" {\n  version = \"1.0.0\"\n}",
+                "unexpected block",
+            ),
+            ("provider {\n  version = \"1.0.0\"\n}", "unexpected block"),
+            ("foo = 1", "unexpected top-level attribute"),
+            (
+                "provider \"a\" {\n  version = \"1.0.0\"\n  x = 1\n}",
+                "unexpected attribute \"x\"",
+            ),
+            ("provider \"a\" {\n  hashes = []\n}", "missing version"),
+            (
+                "provider \"a\" {\n  version = \"1.0.0\"\n  hashes = [1]\n}",
+                "hashes must be strings",
+            ),
+            (
+                "provider \"a\" {\n  version = 1\n}",
+                "unexpected attribute \"version\"",
+            ),
+            ("provider \"a\" {", "parse error"),
+        ];
+        for (text, want) in cases {
+            let err = parse(text).unwrap_err().to_string();
+            assert!(
+                err.contains(want),
+                "{text:?}: expected {want:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_returns_none_when_the_file_is_missing() {
+        let dir = std::env::temp_dir().join("tf-min-release-age-no-lock-file");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(FILE_NAME));
+        assert!(read(&dir).unwrap().is_none());
     }
 }
