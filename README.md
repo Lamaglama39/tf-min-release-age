@@ -1,71 +1,71 @@
 # tf-min-release-age
 
-A `minimumReleaseAge` / `exclude-newer` for Terraform and its providers.
+Terraformとプロバイダー向けの`minimumReleaseAge`／`exclude-newer`です。
 
-Terraform cannot filter versions by release date. This tool reads release dates from the Terraform
-Registry and the HashiCorp Releases API and:
+Terraformには、公開日でバージョンを絞り込む機能がありません。このツールは、Terraform RegistryとHashiCorp Releases APIから公開日を取得して、次の2つを行います。
 
-- `lock` writes the newest version that matches your `required_providers` constraints **and** was
-  published before the cutoff to `.terraform.lock.hcl`. `terraform init` then installs exactly that
-  version.
-- `check` fails (exit code 1) if any provider in `.terraform.lock.hcl`, or the Terraform version
-  pinned in `.terraform-version`, was published after the cutoff, or if Terraform is not pinned.
-  Use it in CI before Terraform is installed.
+- `lock`：`required_providers`の制約を満たし、**かつ**基準日時より前に公開された最新版を`.terraform.lock.hcl`に書き込みます。その後の`terraform init`は、そのバージョンをインストールします。
+- `check`：`.terraform.lock.hcl`のプロバイダーや、`.terraform-version`で固定したTerraformのバージョンが基準日時以降に公開されていると、終了コード1で失敗します。Terraformのバージョンが固定されていない場合も失敗します。CIで、Terraformをインストールする前に実行してください。
 
-## Install
+## インストール
 
 ```sh
 cargo install --path .
 ```
 
-## Config
+## 設定
 
-Put `.tf-min-release-age.toml` in the Terraform directory or any parent directory (e.g. the repo root).
+`.tf-min-release-age.toml`を、Terraformのディレクトリかその親ディレクトリ（リポジトリのルートなど）に置きます。
 
 ```toml
-min-release-age = "7d"        # s, m, h, d, w; a bare number means days
-exclude-newer = 2026-12-05    # date (midnight UTC) or RFC 3339 timestamp
-exclude = ["mycorp/internal"] # providers to skip (required for non registry.terraform.io providers);
-                              # "terraform" skips the check of Terraform itself
+min-release-age = "7d"        # s, m, h, d, w。単位なしは日数
+exclude-newer = 2026-12-05    # 日付（UTC 0時）またはRFC 3339の日時
+exclude = ["mycorp/internal"] # 対象外にするプロバイダー（registry.terraform.io以外のものは必須）。
+                              # "terraform"を入れるとTerraform本体のチェックを外す
 ```
 
-Set either or both. With both, the earlier cutoff wins. Only releases published **before** the
-cutoff are allowed. `--min-release-age`, `--exclude-newer`, `--config` and `--dir` override the file.
+どちらか一方でも、両方でも指定できます。両方を指定した場合は、早い方の日時を基準にします。基準日時より**前**に公開されたリリースだけを許可します。`--min-release-age`、`--exclude-newer`、`--config`、`--dir`は設定ファイルより優先します。
 
-## Usage
+## 使い方
 
 ```sh
-terraform get                    # only when you use modules: fetches modules, not providers
-tf-min-release-age lock          # keeps allowed locked versions, adds missing ones, replaces too-new ones
-tf-min-release-age lock --upgrade  # use this instead of `terraform init -upgrade`
-terraform init                   # installs the locked versions and records hashes
-# or record hashes for every platform you use:
+terraform get                      # モジュールを使う場合のみ。プロバイダーではなくモジュールを取得する
+tf-min-release-age lock            # 許可されるロック済みのバージョンは維持し、足りないものを追加し、新しすぎるものを置き換える
+tf-min-release-age lock --upgrade  # `terraform init -upgrade`の代わりに使う
+terraform init                     # ロックしたバージョンをインストールし、ハッシュを記録する
+# または、使うすべてのプラットフォームのハッシュを記録する
 terraform providers lock -platform=linux_amd64 -platform=darwin_arm64
 ```
 
-CI:
+CIでは次のように実行します。
 
 ```sh
-tf-min-release-age check          # before installing Terraform
-# install the version in .terraform-version, e.g. with hashicorp/setup-terraform
+tf-min-release-age check          # Terraformをインストールする前に実行する
+# .terraform-versionのバージョンをインストールする（hashicorp/setup-terraformなど）
 terraform init -lockfile=readonly
 ```
 
-Exit codes: `0` ok, `1` Terraform or a provider is too new, or Terraform is not pinned, `2` error.
+終了コードは次のとおりです。
 
-## Terraform itself
+| コード | 意味 |
+| --- | --- |
+| `0` | 問題なし |
+| `1` | Terraformかプロバイダーが新しすぎる、またはTerraformのバージョンが固定されていない |
+| `2` | エラー |
 
-The lock file cannot pin Terraform, so `check` reads the version you pin in `.terraform-version`
-(searched in `--dir` and its parents, like tfenv does) and looks up its release date. It never runs
-`terraform`: a malicious binary would already do harm when asked for its version, and release builds
-do not carry their version in readable build metadata.
+## Terraform本体
 
-`check` fails when the pinned version is too new, when the file holds no exact version (`latest`,
-`min-required`, ...), or when there is no such file. It then prints the newest allowed release that
-satisfies `required_version`.
+ロックファイルではTerraform本体を固定できません。そこで`check`は、`.terraform-version`で固定したバージョンを読み、その公開日を調べます。`.terraform-version`は、tfenvと同じく`--dir`とその親ディレクトリから探します。
 
-`.terraform-version` is read by tfenv and tfswitch. For mise, run
-`mise settings add idiomatic_version_file_enable_tools terraform`. For GitHub Actions:
+`terraform`は実行しません。改ざんされたバイナリなら、バージョンを聞くために実行した時点で被害が出るためです。また、リリース版のビルド情報からはバージョンを読めません。
+
+`check`は次の場合に失敗し、`required_version`を満たす許可された最新のリリースを表示します。
+
+- 固定したバージョンが新しすぎる
+- ファイルに正確なバージョンが書かれていない（`latest`、`min-required`など）
+- ファイルがない
+
+`.terraform-version`は、tfenvとtfswitchが読みます。miseの場合は`mise settings add idiomatic_version_file_enable_tools terraform`を実行してください。GitHub Actionsでは次のように書きます。
 
 ```yaml
 - run: tf-min-release-age check
@@ -76,26 +76,21 @@ satisfies `required_version`.
     terraform_version: ${{ steps.tf.outputs.version }}
 ```
 
-If Terraform is pinned somewhere else, add `"terraform"` to `exclude`.
+Terraformのバージョンを別の方法で固定している場合は、`exclude`に`"terraform"`を追加してください。
 
-## How it works
+## 仕組み
 
-`lock` writes changed entries with only a `version` attribute. `terraform init` and
-`terraform providers lock` reuse that version and fill in `constraints` and `hashes`. Unchanged
-entries are left as they are.
+`lock`は、変更するエントリーを`version`属性だけにして書き出します。`terraform init`と`terraform providers lock`は、そのバージョンを使い、`constraints`と`hashes`を補います。変更しないエントリーはそのまま残します。
 
-Constraints are read from `required_providers` in the `*.tf` files of `--dir` and of every module
-listed in `.terraform/modules/modules.json`.
+制約は、`--dir`と、`.terraform/modules/modules.json`に載っているすべてのモジュールの`*.tf`ファイルにある`required_providers`から読みます。
 
-## Limitations
+## 制限事項
 
-- Only providers on `registry.terraform.io`. Others must be listed in `exclude`.
-- Terraform itself is checked through `.terraform-version` only, not `mise.toml`, `.tool-versions`
-  or workflow inputs. `lock` does not change it.
-- `*.tf.json` files and providers used without a `required_providers` entry are not read.
-  `check` still catches them once they are in the lock file.
-- `terraform init -upgrade` bypasses this tool. Run `check` in CI.
+- 対象は`registry.terraform.io`のプロバイダーだけです。それ以外は`exclude`に入れる必要があります。
+- Terraform本体は`.terraform-version`でだけ確認します。`mise.toml`、`.tool-versions`、ワークフローの入力は読みません。また、`lock`はTerraform本体のバージョンを変更しません。
+- `*.tf.json`ファイルと、`required_providers`に書かれていないプロバイダーは読みません。ただし、ロックファイルに入れば`check`で検出できます。
+- `terraform init -upgrade`はこのツールを通りません。CIで`check`を実行してください。
 
-## Testing
+## テスト
 
-See [TESTING.md](TESTING.md).
+[TESTING.md](TESTING.md)を参照してください。
