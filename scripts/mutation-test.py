@@ -43,10 +43,25 @@ M = [
     ("src/tfconfig.rs", "format!(\"hashicorp/{name}\")", "name.to_string()", "missing source not defaulted"),
     ("src/tfconfig.rs", "list.extend(version);", "", "version constraints dropped"),
     ("src/registry.rs", "version: Version::parse(&i.attributes.version).ok()?,", "version: Version::parse(&i.attributes.version).unwrap(),", "registry: unparsable version panics"),
+    ("src/main.rs", "let ok = released < cutoff;", "let ok = released <= cutoff;", "terraform: release at cutoff counted as ok"),
+    ("src/main.rs", "if too_new > 0 || !terraform_ok {", "if too_new > 0 {", "terraform: violation does not fail check"),
+    ("src/main.rs", "found)\");\n        terraform_guidance(dir, cutoff)?;\n        return Ok(false);", "found)\");\n        terraform_guidance(dir, cutoff)?;\n        return Ok(true);", "terraform: missing .terraform-version passes"),
+    ("src/main.rs", "path.display());\n        terraform_guidance(dir, cutoff)?;\n        return Ok(false);", "path.display());\n        terraform_guidance(dir, cutoff)?;\n        return Ok(true);", "terraform: unpinned version passes"),
+    ("src/main.rs", "pinned.strip_prefix('v').unwrap_or(pinned)", "pinned", "terraform: v prefix rejected"),
+    ("src/main.rs", "config::find_up(dir, TERRAFORM_VERSION_FILE)", "Some(dir.join(TERRAFORM_VERSION_FILE)).filter(|p| p.is_file())", "terraform: parent dirs not searched"),
+    ("src/main.rs", "let terraform_ok = if excluded.contains(\"terraform\") {", "let terraform_ok = if false {", "terraform: exclude ignored"),
+    ("src/main.rs", "let constraints = Constraints::parse(&required).context(\"required_version\")?;", "let constraints = Constraints::parse::<&str>(&[]).unwrap();", "guidance: required_version ignored"),
+    ("src/registry.rs", "        out.extend(page.into_iter()", "        if !out.is_empty() {\n            return Ok(out);\n        }\n        out.extend(page.into_iter()", "releases API: stops after the first page"),
+    ("src/registry.rs", "if last.timestamp_created >= after {", "if false {", "releases API: no guard against a stuck cursor"),
+    ("src/tfconfig.rs", "reqs.terraform.push(v.clone());", "", "required_version dropped"),
 ]
 
 def cargo_test():
-    r = subprocess.run(["cargo", "test", "-q"], cwd=ROOT, capture_output=True, text=True)
+    # 無限ループする変異もあるので、時間切れは「検出できた」として扱う
+    try:
+        r = subprocess.run(["cargo", "test", "-q"], cwd=ROOT, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return "timeout"
     return r.returncode
 
 survived = []

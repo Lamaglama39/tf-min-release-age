@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -42,9 +43,15 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Starts a mock registry on localhost and returns its base URL.
+/// Starts a mock Terraform Registry on localhost and returns its base URL.
 /// `providers` maps `namespace/type` to a response body; anything else gets a 404.
 pub fn registry(providers: &[(&str, String)]) -> String {
+    mock(providers, &[])
+}
+
+/// Starts a mock of both the Terraform Registry and the HashiCorp Releases API.
+/// `terraform` lists Terraform releases as `(version, timestamp_created)`.
+pub fn mock(providers: &[(&str, String)], terraform: &[(&str, &str)]) -> String {
     let routes: HashMap<String, String> = providers
         .iter()
         .map(|(p, body)| {
@@ -54,6 +61,51 @@ pub fn registry(providers: &[(&str, String)]) -> String {
             )
         })
         .collect();
+    let mut tf: Vec<(String, DateTime<Utc>)> = terraform
+        .iter()
+        .map(|(v, at)| (v.to_string(), at.parse().unwrap()))
+        .collect();
+    tf.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    serve(move |path| {
+        if let Some(body) = routes.get(path) {
+            return Some(body.clone());
+        }
+        let json = |(v, at): &(String, DateTime<Utc>)| {
+            serde_json::json!({
+                "name": "terraform",
+                "version": v,
+                "is_prerelease": v.contains('-'),
+                "timestamp_created": at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            })
+        };
+        // Releases API と同じく、作成日時の新しい順に after より前のものを最大 limit 件返す
+        if let Some(query) = path.strip_prefix("/v1/releases/terraform?") {
+            let param = |k: &str| {
+                query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix(&format!("{k}=")))
+            };
+            let after: DateTime<Utc> = param("after").unwrap().parse().unwrap();
+            let limit: usize = param("limit").unwrap().parse().unwrap();
+            assert!(limit <= 20, "the real API rejects limit > 20");
+            let page: Vec<_> = tf
+                .iter()
+                .filter(|(_, at)| *at < after)
+                .take(limit)
+                .map(json)
+                .collect();
+            return Some(serde_json::Value::Array(page).to_string());
+        }
+        let v = path.strip_prefix("/v1/releases/terraform/")?;
+        tf.iter()
+            .find(|(tv, _)| tv == v)
+            .map(|r| json(r).to_string())
+    })
+}
+
+/// Starts an HTTP server on localhost. `handler` maps a request path (with query) to a JSON body;
+/// `None` becomes a 404.
+pub fn serve(handler: impl Fn(&str) -> Option<String> + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -69,9 +121,9 @@ pub fn registry(providers: &[(&str, String)]) -> String {
                 header.clear();
             }
             let path = request.split_whitespace().nth(1).unwrap_or_default();
-            let (status, body) = match routes.get(path) {
-                Some(body) => ("200 OK", body.as_str()),
-                None => ("404 Not Found", r#"{"errors":["Not Found"]}"#),
+            let (status, body) = match handler(path) {
+                Some(body) => ("200 OK", body),
+                None => ("404 Not Found", r#"{"errors":["Not Found"]}"#.to_string()),
             };
             let _ = write!(
                 stream,
@@ -110,12 +162,13 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// Runs the binary in `cwd` against the registry at `registry`.
+/// Runs the binary in `cwd` against the mock at `registry` (used for both APIs).
 pub fn run(cwd: &Path, registry: &str, args: &[&str]) -> Run {
     let out = Command::new(env!("CARGO_BIN_EXE_tf-min-release-age"))
         .args(args)
         .current_dir(cwd)
         .env("TF_MIN_RELEASE_AGE_REGISTRY_URL", registry)
+        .env("TF_MIN_RELEASE_AGE_RELEASES_URL", registry)
         .output()
         .unwrap();
     Run {

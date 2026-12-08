@@ -24,7 +24,7 @@ impl Config {
     pub fn load(explicit: Option<&Path>, dir: &Path) -> Result<Self> {
         let path = match explicit {
             Some(p) => Some(p.to_path_buf()),
-            None => find(dir),
+            None => find_up(dir, FILE_NAME),
         };
         let Some(path) = path else {
             return Ok(Self::default());
@@ -66,11 +66,10 @@ impl Config {
     }
 }
 
-fn find(dir: &Path) -> Option<PathBuf> {
+/// Returns the first `name` found in `dir` or its ancestors.
+pub fn find_up(dir: &Path, name: &str) -> Option<PathBuf> {
     let dir = std::path::absolute(dir).ok()?;
-    dir.ancestors()
-        .map(|d| d.join(FILE_NAME))
-        .find(|p| p.is_file())
+    dir.ancestors().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
 /// Parses `"7d"`, `"12h"`, `"2w"` etc. A bare number means days.

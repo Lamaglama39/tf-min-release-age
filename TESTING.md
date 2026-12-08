@@ -3,7 +3,7 @@
 ```sh
 cargo test                                  # unit + CLI tests, offline (about 1 s)
 cargo test -- --ignored                     # differential tests against a real terraform (needs terraform and zip, offline)
-python3 scripts/mutation-test.py            # checks that the tests catch 34 injected bugs (about 3 min)
+python3 scripts/mutation-test.py            # checks that the tests catch every injected bug (a few minutes)
 ```
 
 ## Layout
@@ -11,7 +11,7 @@ python3 scripts/mutation-test.py            # checks that the tests catch 34 inj
 | Where | Kind | What it uses |
 | --- | --- | --- |
 | `src/*.rs` (`mod tests`) | Unit tests for each module | Pure functions only |
-| `tests/cli.rs` | Black-box tests of the built binary | Mock registry on localhost (`TF_MIN_RELEASE_AGE_REGISTRY_URL`) |
+| `tests/cli.rs` | Black-box tests of the built binary | Mock Terraform Registry and Releases API on localhost (`TF_MIN_RELEASE_AGE_REGISTRY_URL`, `TF_MIN_RELEASE_AGE_RELEASES_URL`) |
 | `tests/terraform_compat.rs` | Differential tests against `terraform` | Fake providers in a filesystem mirror, mock registry |
 | `tests/fixtures/registry-hashicorp-null.json` | Real registry response (recorded 2026-12-08) | |
 | `tests/fixtures/terraform.lock.hcl` | Real lock file written by `terraform init` 1.16 | |
@@ -62,15 +62,30 @@ python3 scripts/mutation-test.py            # checks that the tests catch 34 inj
 | Config lookup: `--dir`, parent directories, nearest file wins, `--config` | `config_*`, `the_nearest_config_file_wins`, `dir_flag_selects_the_terraform_directory_and_its_config` |
 | Registry errors (404, non-registry hosts, non-semver versions) | `lock_fails_when_the_registry_does_not_know_the_provider`, `lock_fails_for_providers_outside_registry_terraform_io`, `lock_ignores_registry_versions_that_are_not_semver` |
 
+### Terraform itself (`check`)
+
+| Behavior | Tests |
+| --- | --- |
+| Pinned version older than the cutoff passes; too new fails; one released exactly at the cutoff fails | `check_passes_when_the_pinned_terraform_is_older_than_the_cutoff`, `check_fails_when_the_pinned_terraform_is_too_new_*`, `check_treats_terraform_released_exactly_at_the_cutoff_as_too_new` |
+| Fails when not pinned: no file, `latest`, `latest:^1.16`, `min-required`, partial `1.17`, empty | `check_fails_when_terraform_is_not_pinned` |
+| `.terraform-version` is found in parent directories, nearest wins, `v` prefix and CRLF are accepted | `check_reads_terraform_version_from_parent_dirs_with_v_prefix_and_crlf` |
+| Guidance names the highest allowed release satisfying `required_version` (root and child modules), skips prereleases, handles backports and reads every page of the API | `guidance_picks_the_highest_version_satisfying_required_version_across_all_pages`, `guidance_combines_required_version_of_child_modules` |
+| Terraform and provider violations are reported in one run | `check_reports_terraform_and_provider_violations_together` |
+| `exclude = ["terraform"]` skips it without contacting the API; `lock` ignores it | `check_skips_terraform_when_excluded_without_contacting_the_releases_api`, `lock_ignores_terraform_itself` |
+| Errors: unknown version (404), an API whose cursor does not advance (no infinite loop) | `check_fails_with_exit_code_2_when_the_pinned_terraform_does_not_exist`, `check_fails_instead_of_looping_when_the_releases_api_does_not_page` |
+
 ## Mutation testing
 
-`scripts/mutation-test.py` injects 34 bugs one at a time, such as `<` turned into `<=` at the cutoff,
-the `~>` upper bound widened, the prerelease rule removed, `exclude` ignored, stale hashes kept, or
-exit code 1 turned into 0. `cargo test` must fail for every one. The last run killed 34 of 34.
+`scripts/mutation-test.py` injects 45 bugs one at a time, such as `<` turned into `<=` at the
+cutoff, the `~>` upper bound widened, the prerelease rule removed, `exclude` ignored, stale hashes
+kept, an unpinned Terraform accepted, the Releases API read only up to its first page, or exit
+code 1 turned into 0. `cargo test` must fail (or time out) for every one. The last run killed 45 of 45.
 
 ## Not covered
 
 - Line coverage is not measured (`cargo-llvm-cov` is not installed).
-- The real `registry.terraform.io` is only exercised manually; tests use a recorded response.
+- The real `registry.terraform.io` and Releases API are only exercised manually; tests use a recorded
+  registry response and a mock of the Releases API that follows its observed paging (`limit` <= 20,
+  `after` exclusive, newest first).
 - HTTP timeouts: requests have no timeout, so a hanging registry blocks the command.
 - Windows paths.

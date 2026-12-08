@@ -1,4 +1,4 @@
-//! Collects `required_providers` from the root module and installed child modules.
+//! Collects `required_providers` and `required_version` from the root module and installed child modules.
 
 use anyhow::{Context, Result, bail};
 use hcl::{Expression, ObjectKey};
@@ -6,8 +6,14 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Version constraint strings per provider address.
-pub type Requirements = BTreeMap<String, Vec<String>>;
+/// Version constraints declared by the configuration.
+#[derive(Debug, Default)]
+pub struct Requirements {
+    /// Constraint strings per provider address.
+    pub providers: BTreeMap<String, Vec<String>>,
+    /// `required_version` constraint strings for Terraform itself.
+    pub terraform: Vec<String>,
+}
 
 /// Turns `hashicorp/aws` into `registry.terraform.io/hashicorp/aws`.
 pub fn normalize(source: &str) -> String {
@@ -20,7 +26,7 @@ pub fn normalize(source: &str) -> String {
 }
 
 pub fn collect(root: &Path) -> Result<Requirements> {
-    let mut reqs = Requirements::new();
+    let mut reqs = Requirements::default();
     for dir in module_dirs(root)? {
         // shortcut: *.tf.json は読まない。必要になったら serde_json で同じ構造を読む
         for entry in
@@ -70,13 +76,22 @@ fn module_dirs(root: &Path) -> Result<Vec<PathBuf>> {
 pub fn collect_from_str(text: &str, reqs: &mut Requirements) -> Result<()> {
     let body = match hcl::parse(text) {
         Ok(b) => b,
-        // パーサーが対応していない構文でも、required_providers がないファイルなら影響しないので読み飛ばす
-        Err(_) if !text.contains("required_providers") => return Ok(()),
+        // パーサーが対応していない構文でも、required_* がないファイルなら影響しないので読み飛ばす
+        Err(_) if !text.contains("required_providers") && !text.contains("required_version") => {
+            return Ok(());
+        }
         Err(e) => return Err(e.into()),
     };
-    let blocks = body
-        .blocks()
-        .filter(|b| b.identifier() == "terraform")
+    let terraform_blocks = || body.blocks().filter(|b| b.identifier() == "terraform");
+    for attr in terraform_blocks().flat_map(|b| b.body().attributes()) {
+        if attr.key() == "required_version" {
+            let Expression::String(v) = attr.expr() else {
+                bail!("required_version: expected a string");
+            };
+            reqs.terraform.push(v.clone());
+        }
+    }
+    let blocks = terraform_blocks()
         .flat_map(|b| b.body().blocks())
         .filter(|b| b.identifier() == "required_providers");
     for block in blocks {
@@ -104,7 +119,7 @@ pub fn collect_from_str(text: &str, reqs: &mut Requirements) -> Result<()> {
                 _ => bail!("required_providers.{name}: expected an object"),
             };
             let addr = normalize(&source.unwrap_or_else(|| format!("hashicorp/{name}")));
-            let list = reqs.entry(addr).or_default();
+            let list = reqs.providers.entry(addr).or_default();
             list.extend(version);
         }
     }
@@ -116,7 +131,7 @@ mod tests {
     use super::*;
 
     fn reqs(text: &str) -> Requirements {
-        let mut reqs = Requirements::new();
+        let mut reqs = Requirements::default();
         collect_from_str(text, &mut reqs).unwrap();
         reqs
     }
@@ -154,8 +169,11 @@ terraform {
 }
 "#,
         );
-        assert_eq!(r.len(), 1);
-        assert_eq!(r["registry.terraform.io/hashicorp/aws"], ["~> 6.0"]);
+        assert_eq!(r.providers.len(), 1);
+        assert_eq!(
+            r.providers["registry.terraform.io/hashicorp/aws"],
+            ["~> 6.0"]
+        );
     }
 
     #[test]
@@ -167,7 +185,10 @@ terraform {
   }
 }"#,
         );
-        assert_eq!(r["registry.terraform.io/hashicorp/random"], ["~> 3.0"]);
+        assert_eq!(
+            r.providers["registry.terraform.io/hashicorp/random"],
+            ["~> 3.0"]
+        );
     }
 
     #[test]
@@ -180,8 +201,14 @@ terraform {
   }
 }"#,
         );
-        assert_eq!(r["registry.terraform.io/hashicorp/null"], [">= 3.0"]);
-        assert_eq!(r["registry.terraform.io/hashicorp/random"], ["~> 3.0"]);
+        assert_eq!(
+            r.providers["registry.terraform.io/hashicorp/null"],
+            [">= 3.0"]
+        );
+        assert_eq!(
+            r.providers["registry.terraform.io/hashicorp/random"],
+            ["~> 3.0"]
+        );
     }
 
     #[test]
@@ -193,7 +220,7 @@ terraform {
   }
 }"#,
         );
-        assert!(r["registry.terraform.io/hashicorp/local"].is_empty());
+        assert!(r.providers["registry.terraform.io/hashicorp/local"].is_empty());
     }
 
     #[test]
@@ -213,7 +240,7 @@ terraform {
 "#,
         );
         assert_eq!(
-            r["registry.terraform.io/hashicorp/aws"],
+            r.providers["registry.terraform.io/hashicorp/aws"],
             ["~> 6.0", ">= 6.10"]
         );
     }
@@ -229,12 +256,42 @@ resource "x" "y" {
 }
 "#,
         );
-        assert!(r.is_empty());
+        assert!(r.providers.is_empty());
+    }
+
+    #[test]
+    fn reads_required_version_from_every_terraform_block() {
+        let r = reqs(
+            r#"
+terraform {
+  required_version = ">= 1.5"
+}
+terraform {
+  required_version = "< 1.18"
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+  }
+}
+locals {
+  required_version = "ignored"
+}
+"#,
+        );
+        assert_eq!(r.terraform, [">= 1.5", "< 1.18"]);
+        assert_eq!(r.providers.len(), 1);
+    }
+
+    #[test]
+    fn rejects_a_non_string_required_version() {
+        let mut r = Requirements::default();
+        let text = "terraform {\n  required_version = 1\n}\n";
+        let err = collect_from_str(text, &mut r).unwrap_err();
+        assert!(err.to_string().contains("required_version"), "{err}");
     }
 
     #[test]
     fn rejects_invalid_required_providers_entries() {
-        let mut r = Requirements::new();
+        let mut r = Requirements::default();
         let text = "terraform {\n  required_providers {\n    aws = var.x\n  }\n}\n";
         let err = collect_from_str(text, &mut r).unwrap_err();
         assert!(err.to_string().contains("expected an object"), "{err}");
@@ -242,9 +299,10 @@ resource "x" "y" {
 
     #[test]
     fn skips_unparsable_files_only_when_they_cannot_declare_providers() {
-        let mut r = Requirements::new();
+        let mut r = Requirements::default();
         collect_from_str("this is { not hcl", &mut r).unwrap();
-        assert!(r.is_empty());
+        assert!(r.providers.is_empty());
         assert!(collect_from_str("required_providers { not hcl", &mut r).is_err());
+        assert!(collect_from_str("required_version = { not hcl", &mut r).is_err());
     }
 }

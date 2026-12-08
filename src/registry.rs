@@ -1,9 +1,11 @@
-//! Fetches provider release dates from the public Terraform Registry.
+//! Fetches release dates of providers (Terraform Registry) and of Terraform itself
+//! (HashiCorp Releases API).
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use semver::Version;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 pub struct Release {
     pub version: Version,
@@ -33,15 +35,14 @@ pub fn releases(addr: &str) -> Result<Vec<Release>> {
     let Some(("registry.terraform.io", path)) = addr.split_once('/') else {
         bail!("{addr}: only registry.terraform.io is supported; add it to `exclude` to skip it");
     };
-    // テストでモックサーバーに向けるため、接続先を環境変数で差し替えられるようにする
-    let base = std::env::var("TF_MIN_RELEASE_AGE_REGISTRY_URL")
-        .unwrap_or_else(|_| "https://registry.terraform.io".into());
+    let base = base_url(
+        "TF_MIN_RELEASE_AGE_REGISTRY_URL",
+        "https://registry.terraform.io",
+    );
     // v1 API には公開日がないので v2 API を使う
-    let url = format!("{base}/v2/providers/{path}?include=provider-versions");
-    let resp: Response = ureq::get(&url)
-        .call()
-        .and_then(|mut r| r.body_mut().read_json())
-        .with_context(|| format!("fetching {url}"))?;
+    let resp: Response = get_json(&format!(
+        "{base}/v2/providers/{path}?include=provider-versions"
+    ))?;
     Ok(resp
         .included
         .into_iter()
@@ -53,4 +54,63 @@ pub fn releases(addr: &str) -> Result<Vec<Release>> {
             })
         })
         .collect())
+}
+
+#[derive(Deserialize)]
+struct TerraformRelease {
+    version: String,
+    timestamp_created: DateTime<Utc>,
+}
+
+/// Returns when Terraform `version` was released.
+pub fn terraform_release(version: &Version) -> Result<DateTime<Utc>> {
+    let base = releases_base();
+    let r: TerraformRelease = get_json(&format!("{base}/v1/releases/terraform/{version}"))?;
+    Ok(r.timestamp_created)
+}
+
+/// Lists every Terraform release created before `cutoff`.
+pub fn terraform_releases_before(cutoff: DateTime<Utc>) -> Result<Vec<Release>> {
+    let base = releases_base();
+    let mut out = Vec::new();
+    let mut after = cutoff;
+    loop {
+        // API は作成日時の新しい順に最大20件を返し、after は含まない。
+        // バックポート（1.17.0 より後の 1.16.7 など）があるので、最大のバージョンを決めるには全件必要
+        let at = after.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let page: Vec<TerraformRelease> =
+            get_json(&format!("{base}/v1/releases/terraform?limit=20&after={at}"))?;
+        let Some(last) = page.last() else {
+            return Ok(out);
+        };
+        if last.timestamp_created >= after {
+            bail!("the releases API did not page past {at}");
+        }
+        after = last.timestamp_created;
+        out.extend(page.into_iter().filter_map(|r| {
+            Some(Release {
+                version: Version::parse(&r.version).ok()?,
+                published_at: r.timestamp_created,
+            })
+        }));
+    }
+}
+
+fn releases_base() -> String {
+    base_url(
+        "TF_MIN_RELEASE_AGE_RELEASES_URL",
+        "https://api.releases.hashicorp.com",
+    )
+}
+
+// テストでモックサーバーに向けるため、接続先を環境変数で差し替えられるようにする
+fn base_url(var: &str, default: &str) -> String {
+    std::env::var(var).unwrap_or_else(|_| default.into())
+}
+
+fn get_json<T: DeserializeOwned>(url: &str) -> Result<T> {
+    ureq::get(url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_json())
+        .with_context(|| format!("fetching {url}"))
 }

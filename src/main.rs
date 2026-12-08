@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Keep Terraform providers older than a minimum release age.
+/// Keep Terraform and its providers older than a minimum release age.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -37,7 +37,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Exit with 1 if any provider in .terraform.lock.hcl was published after the cutoff.
+    /// Exit with 1 if Terraform (.terraform-version) or a provider in .terraform.lock.hcl
+    /// was published after the cutoff, or Terraform is not pinned.
     Check,
     /// Write the newest allowed provider versions to .terraform.lock.hcl.
     Lock {
@@ -82,6 +83,12 @@ fn check(dir: &Path, cutoff: DateTime<Utc>, excluded: &HashSet<String>) -> Resul
     let Some(lock) = lockfile::read(dir)? else {
         bail!("{} not found in {}", lockfile::FILE_NAME, dir.display());
     };
+    let terraform_ok = if excluded.contains("terraform") {
+        println!("skip     terraform");
+        true
+    } else {
+        check_terraform(dir, cutoff)?
+    };
     let mut too_new = 0;
     for (addr, entry) in &lock {
         if excluded.contains(addr) {
@@ -109,9 +116,79 @@ fn check(dir: &Path, cutoff: DateTime<Utc>, excluded: &HashSet<String>) -> Resul
         eprintln!(
             "{too_new} provider(s) were published after the cutoff; run `tf-min-release-age lock`"
         );
+    }
+    if too_new > 0 || !terraform_ok {
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+const TERRAFORM_VERSION_FILE: &str = ".terraform-version";
+
+/// Checks the Terraform version pinned in `.terraform-version` without running terraform.
+/// Returns false, after printing what to do, when it is too new or not pinned.
+fn check_terraform(dir: &Path, cutoff: DateTime<Utc>) -> Result<bool> {
+    // 改ざんされたバイナリを実行しないよう、terraform version ではなくインストール前の宣言を確認する
+    let Some(path) = config::find_up(dir, TERRAFORM_VERSION_FILE) else {
+        println!("UNPINNED terraform (no {TERRAFORM_VERSION_FILE} found)");
+        terraform_guidance(dir, cutoff)?;
+        return Ok(false);
+    };
+    let text = std::fs::read_to_string(&path)?;
+    let pinned = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let Ok(version) = Version::parse(pinned.strip_prefix('v').unwrap_or(pinned)) else {
+        println!("UNPINNED terraform {pinned:?} (from {})", path.display());
+        terraform_guidance(dir, cutoff)?;
+        return Ok(false);
+    };
+    let released = registry::terraform_release(&version)
+        .with_context(|| format!("looking up Terraform {version} from {}", path.display()))?;
+    let ok = released < cutoff;
+    println!(
+        "{} terraform {version} (released {}, from {})",
+        if ok { "ok      " } else { "TOO NEW " },
+        released.to_rfc3339_opts(SecondsFormat::Secs, true),
+        path.display()
+    );
+    if !ok {
+        terraform_guidance(dir, cutoff)?;
+    }
+    Ok(ok)
+}
+
+fn terraform_guidance(dir: &Path, cutoff: DateTime<Utc>) -> Result<()> {
+    let required = tfconfig::collect(dir)?.terraform;
+    let constraints = Constraints::parse(&required).context("required_version")?;
+    let releases = registry::terraform_releases_before(cutoff)?;
+    let file = dir.join(TERRAFORM_VERSION_FILE);
+    eprintln!(
+        "Terraform itself is not covered by {}. Do not install or run it until it is pinned to an allowed release.",
+        lockfile::FILE_NAME
+    );
+    let Some(v) = select(&releases, &constraints, cutoff, None) else {
+        eprintln!(
+            "No Terraform release before the cutoff satisfies required_version {required:?}."
+        );
+        return Ok(());
+    };
+    eprintln!(
+        "Newest allowed Terraform release{}: {v}\n\
+         \x20 - write it to {} (read by tfenv and tfswitch; for mise run\n\
+         \x20   `mise settings add idiomatic_version_file_enable_tools terraform`)\n\
+         \x20 - pass it to hashicorp/setup-terraform as terraform_version\n\
+         \x20 - or add \"terraform\" to exclude if Terraform is pinned and checked elsewhere",
+        if required.is_empty() {
+            ""
+        } else {
+            " satisfying required_version"
+        },
+        file.display()
+    );
+    Ok(())
 }
 
 fn lock(
@@ -120,7 +197,7 @@ fn lock(
     excluded: &HashSet<String>,
     upgrade: bool,
 ) -> Result<ExitCode> {
-    let reqs = tfconfig::collect(dir)?;
+    let reqs = tfconfig::collect(dir)?.providers;
     if reqs.is_empty() {
         bail!("no required_providers found in {}", dir.display());
     }

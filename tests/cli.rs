@@ -430,7 +430,10 @@ fn lock_fails_on_a_lock_file_it_cannot_parse() {
 #[test]
 fn check_passes_when_every_locked_version_is_older_than_the_cutoff() {
     let dir = workdir("check_passes");
-    config(&dir, "exclude-newer = 2026-06-01\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     write(&dir, ".terraform.lock.hcl", &real_lock_file());
     let r = run(&dir, &full_registry(), &["check"]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
@@ -447,7 +450,10 @@ fn check_passes_when_every_locked_version_is_older_than_the_cutoff() {
 #[test]
 fn check_fails_with_exit_code_1_and_lists_every_too_new_provider() {
     let dir = workdir("check_fails");
-    config(&dir, "exclude-newer = 2026-06-01\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     let lock = real_lock_file()
         .replace("version     = \"2.9.0\"", "version     = \"2.9.1\"")
         .replace("version     = \"3.3.0\"", "version     = \"3.3.2\"");
@@ -485,6 +491,7 @@ fn check_fails_with_exit_code_1_and_lists_every_too_new_provider() {
 #[test]
 fn check_treats_a_release_published_exactly_at_the_cutoff_as_too_new() {
     let dir = workdir("check_boundary");
+    config(&dir, "exclude = [\"terraform\"]\n");
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
     let reg = full_registry();
     let r = run(
@@ -506,7 +513,7 @@ fn check_skips_excluded_providers_without_contacting_the_registry() {
     let dir = workdir("check_excluded");
     config(
         &dir,
-        "exclude-newer = 2026-06-01\nexclude = [\"example.com/acme/private\"]\n",
+        "exclude-newer = 2026-06-01\nexclude = [\"example.com/acme/private\", \"terraform\"]\n",
     );
     write(
         &dir,
@@ -553,7 +560,10 @@ fn check_fails_with_exit_code_2_on_errors() {
     ];
     for (i, (name, lock, want)) in cases.into_iter().enumerate() {
         let dir = workdir(&format!("check_errors_{i}"));
-        config(&dir, "exclude-newer = 2026-06-01\n");
+        config(
+            &dir,
+            "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+        );
         if let Some(lock) = lock {
             write(&dir, ".terraform.lock.hcl", &lock);
         }
@@ -568,7 +578,10 @@ fn check_fails_with_exit_code_2_on_errors() {
 #[test]
 fn config_file_is_found_in_a_parent_directory() {
     let root = workdir("config_parent");
-    config(&root, "exclude-newer = 2026-06-01\n");
+    config(
+        &root,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     let dir = root.join("envs/prod");
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
     let r = run(&dir, &full_registry(), &["check"]);
@@ -583,9 +596,15 @@ fn config_file_is_found_in_a_parent_directory() {
 #[test]
 fn the_nearest_config_file_wins() {
     let root = workdir("config_nearest");
-    config(&root, "exclude-newer = 2020-01-01\n");
+    config(
+        &root,
+        "exclude-newer = 2020-01-01\nexclude = [\"terraform\"]\n",
+    );
     let dir = root.join("envs/prod");
-    config(&dir, "exclude-newer = 2026-06-01\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
     let r = run(&dir, &full_registry(), &["check"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -595,7 +614,10 @@ fn the_nearest_config_file_wins() {
 fn dir_flag_selects_the_terraform_directory_and_its_config() {
     let root = workdir("config_dir_flag");
     let dir = root.join("infra");
-    config(&dir, "exclude-newer = 2026-06-01\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
     let r = run(&root, &full_registry(), &["check", "--dir", "infra"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -609,7 +631,11 @@ fn dir_flag_selects_the_terraform_directory_and_its_config() {
 #[test]
 fn config_flag_loads_an_explicit_file() {
     let dir = workdir("config_flag");
-    write(&dir, "custom.toml", "exclude-newer = 2026-06-01\n");
+    write(
+        &dir,
+        "custom.toml",
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
     let r = run(
         &dir,
@@ -629,7 +655,10 @@ fn config_flag_loads_an_explicit_file() {
 #[test]
 fn cli_flags_override_the_config_file_key_by_key() {
     let dir = workdir("config_override");
-    config(&dir, "exclude-newer = 2026-06-01\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
     write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.2"));
     let reg = full_registry();
     assert_eq!(run(&dir, &reg, &["check"]).code, 1);
@@ -648,6 +677,7 @@ fn cli_flags_override_the_config_file_key_by_key() {
 #[test]
 fn min_release_age_is_measured_from_now() {
     let dir = workdir("config_age_now");
+    config(&dir, "exclude = [\"terraform\"]\n");
     let reg = registry(&[(
         "acme/clock",
         provider_json(&[
@@ -725,4 +755,320 @@ fn configuration_errors_exit_with_code_2() {
         assert_eq!(r.code, 2, "{name}");
         assert!(r.stderr.contains(want), "{name}: {}", r.stderr);
     }
+}
+
+// ---------------------------------------------------------------- terraform itself
+
+/// Terraform releases as the Releases API reports them (20 per page, newest first).
+/// 1.16.7 is a backport released after 1.17.0. Before the 2026-12-05 cutoff, page 1 holds the five
+/// recent releases and 1.0.29-1.0.15, and page 2 holds 1.0.14-1.0.0 and 1.15.0, whose old
+/// timestamp puts it last although it is the highest 1.x below 1.16.
+fn terraform_releases() -> Vec<(String, String)> {
+    let mut r: Vec<(String, String)> = [
+        ("1.16.6", "2026-10-01T00:00:00.000Z"),
+        ("1.17.0", "2026-10-21T17:33:56.648Z"),
+        ("1.16.7", "2026-10-22T09:31:21.176Z"),
+        ("1.17.3", "2026-12-02T13:43:53.934Z"),
+        ("1.18.0-beta1", "2026-12-03T00:00:00.000Z"),
+        ("1.17.4", "2026-12-06T00:00:00.000Z"),
+        ("1.15.0", "2020-06-01T00:00:00.000Z"),
+    ]
+    .iter()
+    .map(|(v, at)| (v.to_string(), at.to_string()))
+    .collect();
+    for i in 0..30 {
+        r.push((
+            format!("1.0.{i}"),
+            format!("2021-01-{:02}T00:00:00.000Z", i + 1),
+        ));
+    }
+    r
+}
+
+/// A mock serving the Terraform releases above and null 3.3.0 for the lock file.
+fn terraform_mock() -> String {
+    let releases = terraform_releases();
+    let refs: Vec<(&str, &str)> = releases
+        .iter()
+        .map(|(v, at)| (v.as_str(), at.as_str()))
+        .collect();
+    mock(&[("hashicorp/null", real_null_json())], &refs)
+}
+
+/// A Terraform directory with an allowed provider, so only Terraform itself can fail.
+fn terraform_dir(name: &str, terraform_version: Option<&str>) -> std::path::PathBuf {
+    let dir = workdir(name);
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    if let Some(v) = terraform_version {
+        write(&dir, ".terraform-version", v);
+    }
+    dir
+}
+
+#[test]
+fn check_passes_when_the_pinned_terraform_is_older_than_the_cutoff() {
+    let dir = terraform_dir("tf_ok", Some("1.17.3\n"));
+    let r = run(&dir, &terraform_mock(), &["check"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout
+            .contains("ok       terraform 1.17.3 (released 2026-12-02T13:43:53Z, from "),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stderr.is_empty(), "{}", r.stderr);
+}
+
+#[test]
+fn check_fails_when_the_pinned_terraform_is_too_new_and_names_the_newest_allowed_release() {
+    let dir = terraform_dir("tf_too_new", Some("1.17.4\n"));
+    let r = run(&dir, &terraform_mock(), &["check"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout
+            .contains("TOO NEW  terraform 1.17.4 (released 2026-12-06T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+    // 1.18.0-beta1 は基準日より前でもプレリリースなので案内しない
+    assert!(
+        r.stderr
+            .contains("Newest allowed Terraform release: 1.17.3\n"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("Do not install or run it"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stdout.contains(&format!("ok       {NULL} 3.3.0")),
+        "providers are still checked: {}",
+        r.stdout
+    );
+}
+
+#[test]
+fn check_fails_when_terraform_is_not_pinned() {
+    let reg = terraform_mock();
+    let cases = [
+        (None, "UNPINNED terraform (no .terraform-version found)"),
+        (Some("latest\n"), "UNPINNED terraform \"latest\""),
+        (
+            Some("latest:^1.16\n"),
+            "UNPINNED terraform \"latest:^1.16\"",
+        ),
+        (
+            Some("min-required\n"),
+            "UNPINNED terraform \"min-required\"",
+        ),
+        (Some("1.17\n"), "UNPINNED terraform \"1.17\""),
+        (Some("\n"), "UNPINNED terraform \"\""),
+    ];
+    for (i, (content, want)) in cases.into_iter().enumerate() {
+        let dir = terraform_dir(&format!("tf_unpinned_{i}"), content);
+        let r = run(&dir, &reg, &["check"]);
+        assert_eq!(r.code, 1, "{content:?}: {}", r.stdout);
+        assert!(r.stdout.contains(want), "{content:?}: {}", r.stdout);
+        assert!(
+            r.stderr
+                .contains("Newest allowed Terraform release: 1.17.3"),
+            "{content:?}: {}",
+            r.stderr
+        );
+    }
+}
+
+#[test]
+fn check_reads_terraform_version_from_parent_dirs_with_v_prefix_and_crlf() {
+    let root = workdir("tf_parent");
+    write(&root, ".terraform-version", "v1.17.3\r\n");
+    let dir = root.join("envs/prod");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let reg = terraform_mock();
+    let r = run(&dir, &reg, &["check"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    // macOS では一時ディレクトリが /private/var に解決されるので、末尾で比べる
+    assert!(
+        r.stdout.contains("tf_parent/.terraform-version)"),
+        "{}",
+        r.stdout
+    );
+
+    // 近い方のファイルが優先される
+    write(&dir, ".terraform-version", "1.17.4\n");
+    assert_eq!(run(&dir, &reg, &["check"]).code, 1);
+}
+
+#[test]
+fn check_treats_terraform_released_exactly_at_the_cutoff_as_too_new() {
+    let dir = terraform_dir("tf_boundary", Some("1.17.3\n"));
+    let reg = terraform_mock();
+    let r = run(
+        &dir,
+        &reg,
+        &["check", "--exclude-newer", "2026-12-02T13:43:53.934Z"],
+    );
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    let r = run(
+        &dir,
+        &reg,
+        &["check", "--exclude-newer", "2026-12-02T13:43:53.935Z"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+}
+
+#[test]
+fn guidance_picks_the_highest_version_satisfying_required_version_across_all_pages() {
+    let reg = terraform_mock();
+    let cases = [
+        // 1.16.7 は 1.17.0 より後に出たバックポート
+        (
+            "~> 1.16.0",
+            "2026-12-05",
+            "Newest allowed Terraform release satisfying required_version: 1.16.7\n",
+        ),
+        (
+            "~> 1.16.0",
+            "2026-10-22",
+            "Newest allowed Terraform release satisfying required_version: 1.16.6\n",
+        ),
+        // 1.0.9 は2ページ目にしかない
+        (
+            "< 1.0.10",
+            "2026-12-05",
+            "Newest allowed Terraform release satisfying required_version: 1.0.9\n",
+        ),
+        // 1ページ目にも候補（1.0.29）があるが、最大は2ページ目の 1.15.0
+        (
+            "< 1.16",
+            "2026-12-05",
+            "Newest allowed Terraform release satisfying required_version: 1.15.0\n",
+        ),
+        (
+            "> 9.0",
+            "2026-12-05",
+            "No Terraform release before the cutoff satisfies required_version [\"> 9.0\"].",
+        ),
+    ];
+    for (i, (required, cutoff, want)) in cases.into_iter().enumerate() {
+        let dir = terraform_dir(&format!("tf_guidance_{i}"), Some("latest\n"));
+        write(
+            &dir,
+            "versions.tf",
+            &format!("terraform {{\n  required_version = {required:?}\n}}\n"),
+        );
+        let r = run(&dir, &reg, &["check", "--exclude-newer", cutoff]);
+        assert_eq!(r.code, 1, "{required} {cutoff}");
+        assert!(r.stderr.contains(want), "{required} {cutoff}: {}", r.stderr);
+    }
+}
+
+#[test]
+fn guidance_combines_required_version_of_child_modules() {
+    let dir = terraform_dir("tf_guidance_modules", Some("latest\n"));
+    write(
+        &dir,
+        "versions.tf",
+        "terraform {\n  required_version = \">= 1.16\"\n}\n",
+    );
+    write(
+        &dir,
+        "modules/child/main.tf",
+        "terraform {\n  required_version = \"< 1.17\"\n}\n",
+    );
+    write(
+        &dir,
+        ".terraform/modules/modules.json",
+        r#"{"Modules":[{"Key":"child","Source":"./modules/child","Dir":"modules/child"}]}"#,
+    );
+    let r = run(&dir, &terraform_mock(), &["check"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.contains("satisfying required_version: 1.16.7\n"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn check_reports_terraform_and_provider_violations_together() {
+    let dir = terraform_dir("tf_and_providers", Some("1.17.4\n"));
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.2"));
+    let r = run(
+        &dir,
+        &terraform_mock(),
+        &["check", "--exclude-newer", "2026-06-01"],
+    );
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stdout.contains("TOO NEW  terraform 1.17.4"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains(&format!("TOO NEW  {NULL} 3.3.2")),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn check_skips_terraform_when_excluded_without_contacting_the_releases_api() {
+    let dir = terraform_dir("tf_excluded", None);
+    config(
+        &dir,
+        "exclude-newer = 2026-12-05\nexclude = [\"terraform\"]\n",
+    );
+    let r = run(
+        &dir,
+        &registry(&[("hashicorp/null", real_null_json())]),
+        &["check"],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("skip     terraform\n"), "{}", r.stdout);
+}
+
+#[test]
+fn check_fails_with_exit_code_2_when_the_pinned_terraform_does_not_exist() {
+    let dir = terraform_dir("tf_missing_release", Some("1.99.0\n"));
+    let r = run(&dir, &terraform_mock(), &["check"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr.contains("looking up Terraform 1.99.0"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stderr.contains("404"), "{}", r.stderr);
+}
+
+#[test]
+fn check_fails_instead_of_looping_when_the_releases_api_does_not_page() {
+    let dir = terraform_dir("tf_no_paging", Some("latest\n"));
+    // after を無視して毎回同じページを返す壊れた API
+    let reg = serve(|path| {
+        if path.starts_with("/v1/releases/terraform?") {
+            Some(r#"[{"version":"1.17.3","timestamp_created":"2026-12-02T13:43:53.934Z"}]"#.into())
+        } else {
+            None
+        }
+    });
+    let r = run(&dir, &reg, &["check"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("did not page past"), "{}", r.stderr);
+}
+
+#[test]
+fn lock_ignores_terraform_itself() {
+    let dir = workdir("tf_lock_ignores");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    write(&dir, ".terraform-version", "latest\n");
+    let r = run(&dir, &full_registry(), &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!r.stdout.contains("UNPINNED"), "{}", r.stdout);
+    assert!(!r.stderr.contains("Terraform itself"), "{}", r.stderr);
 }

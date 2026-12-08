@@ -124,6 +124,12 @@ fn old_registry() -> String {
 fn lock_selects_the_same_version_as_terraform_for_every_constraint() {
     let env = mirror("compat_constraints");
     let dir = workdir("compat_constraints_project");
+    // ここでは Terraform 本体ではなくプロバイダーの選択を比べる
+    write(
+        &dir,
+        ".tf-min-release-age.toml",
+        "exclude = [\"terraform\"]\n",
+    );
     let reg = old_registry();
     let constraints = [
         "",
@@ -252,7 +258,7 @@ fn terraform_installs_what_lock_picked_and_check_catches_init_upgrade() {
     write(
         &dir,
         ".tf-min-release-age.toml",
-        "exclude-newer = 2026-12-05\n",
+        "exclude-newer = 2026-12-05\nexclude = [\"terraform\"]\n",
     );
 
     let r = run(&dir, &reg, &["lock"]);
