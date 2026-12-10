@@ -1172,3 +1172,144 @@ fn lock_requests_each_provider_once_even_when_several_modules_require_it() {
         ]
     );
 }
+
+// ---------------------------------------------------------------- global config
+
+const CONFIG_FILE: &str = ".tf-min-release-age.toml";
+
+/// `root/home/.tf-min-release-age.toml` holding `global`, and a project with an allowed provider
+/// outside that home.
+fn global_setup(name: &str, global: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = workdir(name);
+    let home = root.join("home");
+    config(&home, global);
+    let dir = root.join("project");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    (home, dir)
+}
+
+fn config_lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|l| l.starts_with("config: "))
+        .collect()
+}
+
+#[test]
+fn global_config_applies_when_the_project_has_none() {
+    let (home, dir) = global_setup(
+        "global_only",
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(
+        config_lines(&r.stdout),
+        [format!("config: {}", home.join(CONFIG_FILE).display())]
+    );
+    assert!(
+        r.stdout.contains("cutoff: 2026-06-01T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("skip     terraform"), "{}", r.stdout);
+}
+
+#[test]
+fn project_config_overrides_the_global_one_key_by_key() {
+    let (home, dir) = global_setup(
+        "global_merge",
+        "exclude-newer = 2020-01-01\nexclude = [\"terraform\"]\n",
+    );
+    // exclude-newer はプロジェクトの値、書かれていない exclude はグローバルの値を使う
+    config(&dir, "exclude-newer = 2026-06-01\n");
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("cutoff: 2026-06-01T00:00:00Z"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("skip     terraform"), "{}", r.stdout);
+    let lines = config_lines(&r.stdout);
+    assert_eq!(lines.len(), 2, "{}", r.stdout);
+    assert!(
+        lines[0].ends_with(&format!("project/{CONFIG_FILE}")),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].ends_with(&format!("home/{CONFIG_FILE}")),
+        "{lines:?}"
+    );
+
+    // exclude はリストごと置き換わり、グローバルの "terraform" は引き継がない
+    config(&dir, "exclude-newer = 2026-06-01\nexclude = []\n");
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("UNPINNED terraform"), "{}", r.stdout);
+}
+
+#[test]
+fn global_config_found_from_a_project_under_home_is_read_once() {
+    let root = workdir("global_under_home");
+    let home = root.join("home");
+    config(
+        &home,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
+    let dir = home.join("src/infra");
+    write(&dir, ".terraform.lock.hcl", &version_only(NULL, "3.3.0"));
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    // macOS では /var と /private/var のように表記が違っても同じファイルと判定する
+    let lines = config_lines(&r.stdout);
+    assert_eq!(lines.len(), 1, "{}", r.stdout);
+    assert!(
+        lines[0].ends_with(&format!("home/{CONFIG_FILE}")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn config_flag_ignores_the_global_config() {
+    let (home, dir) = global_setup("global_config_flag", "min-release-age = \"36500d\"\n");
+    write(
+        &dir,
+        "custom.toml",
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
+    // 100年前を基準にするグローバル設定が混ざると、null 3.3.0 が新しすぎて失敗する
+    let args = ["check", "--config", "custom.toml"];
+    let r = run_with_home(&dir, &full_registry(), &args, &home);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(config_lines(&r.stdout), ["config: custom.toml"]);
+    // --config がなければグローバル設定が効く（前提の確認）
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+}
+
+#[test]
+fn a_broken_global_config_is_an_error() {
+    let (home, dir) = global_setup("global_broken", "min-release-age = 7\n");
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 2);
+    let path = home.join(CONFIG_FILE).display().to_string();
+    assert!(r.stderr.contains(&path), "{}", r.stderr);
+}
+
+#[test]
+fn global_settings_the_project_does_not_set_still_apply() {
+    // グローバルの min-release-age（100年）とプロジェクトの exclude-newer は別のキーなので両方効き、厳しい方になる
+    let (home, dir) = global_setup("global_combined", "min-release-age = \"36500d\"\n");
+    config(
+        &dir,
+        "exclude-newer = 2026-06-01\nexclude = [\"terraform\"]\n",
+    );
+    let r = run_with_home(&dir, &full_registry(), &["check"], &home);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains(&format!("TOO NEW  {NULL} 3.3.0")),
+        "{}",
+        r.stdout
+    );
+}

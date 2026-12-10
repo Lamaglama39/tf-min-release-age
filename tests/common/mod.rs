@@ -191,10 +191,18 @@ pub struct Run {
 }
 
 /// Runs the binary in `cwd` against the mock at `registry` (used for both APIs).
+/// HOME points to a directory that does not exist, so a real `~/.tf-min-release-age.toml` is not read.
 pub fn run(cwd: &Path, registry: &str, args: &[&str]) -> Run {
+    let home = std::env::temp_dir().join("tf-min-release-age-tests/no-home");
+    run_with_home(cwd, registry, args, &home)
+}
+
+/// Like [`run`], with HOME set to `home`.
+pub fn run_with_home(cwd: &Path, registry: &str, args: &[&str], home: &Path) -> Run {
     let out = Command::new(env!("CARGO_BIN_EXE_tf-min-release-age"))
         .args(args)
         .current_dir(cwd)
+        .env("HOME", home)
         .env("TF_MIN_RELEASE_AGE_REGISTRY_URL", registry)
         .env("TF_MIN_RELEASE_AGE_RELEASES_URL", registry)
         .output()

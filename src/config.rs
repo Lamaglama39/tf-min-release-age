@@ -15,23 +15,40 @@ pub struct Config {
     // TOMLでは日付をクォートなしで書けるため、文字列と日付型の両方を受け付ける
     pub exclude_newer: Option<toml::Value>,
     /// Provider addresses that are not checked.
-    #[serde(default)]
-    pub exclude: Vec<String>,
+    pub exclude: Option<Vec<String>>,
 }
 
 impl Config {
-    /// Loads the config from `explicit`, or from the first `FILE_NAME` found in `dir` or its ancestors.
-    pub fn load(explicit: Option<&Path>, dir: &Path) -> Result<Self> {
-        let path = match explicit {
-            Some(p) => Some(p.to_path_buf()),
-            None => find_up(dir, FILE_NAME),
+    /// Loads `explicit` alone, or the first `FILE_NAME` found in `dir` or its ancestors layered key by
+    /// key over the global `~/FILE_NAME`. Also returns the files used, highest precedence first.
+    pub fn load(explicit: Option<&Path>, dir: &Path) -> Result<(Self, Vec<PathBuf>)> {
+        let paths: Vec<PathBuf> = match explicit {
+            Some(p) => vec![p.to_path_buf()],
+            None => {
+                let global = std::env::home_dir()
+                    .map(|h| h.join(FILE_NAME))
+                    .filter(|p| p.is_file());
+                // ホーム配下のプロジェクトでは、親をたどるとグローバル設定そのものが見つかるので二重に読まない
+                let same = |p: &PathBuf| {
+                    global.as_ref().and_then(|g| g.canonicalize().ok()) == p.canonicalize().ok()
+                };
+                let project = find_up(dir, FILE_NAME).filter(|p| !same(p));
+                project.into_iter().chain(global).collect()
+            }
         };
-        let Some(path) = path else {
-            return Ok(Self::default());
-        };
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let mut cfg = Self::default();
+        for path in paths.iter().rev() {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let top: Self =
+                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            cfg = Self {
+                min_release_age: top.min_release_age.or(cfg.min_release_age),
+                exclude_newer: top.exclude_newer.or(cfg.exclude_newer),
+                exclude: top.exclude.or(cfg.exclude),
+            };
+        }
+        Ok((cfg, paths))
     }
 
     /// Returns the instant before which a release must have been published.
@@ -232,8 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn exclude_defaults_to_empty() {
+    fn exclude_distinguishes_unset_from_empty() {
         let cfg: Config = toml::from_str("min-release-age = \"7d\"").unwrap();
-        assert!(cfg.exclude.is_empty());
+        assert_eq!(cfg.exclude, None);
+        let cfg: Config = toml::from_str("exclude = []").unwrap();
+        assert_eq!(cfg.exclude, Some(vec![]));
     }
 }

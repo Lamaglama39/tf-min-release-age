@@ -60,7 +60,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
-    let mut cfg = Config::load(cli.config.as_deref(), &cli.dir)?;
+    let (mut cfg, files) = Config::load(cli.config.as_deref(), &cli.dir)?;
     if let Some(age) = cli.min_release_age {
         cfg.min_release_age = Some(age);
     }
@@ -68,7 +68,15 @@ fn run() -> Result<ExitCode> {
         cfg.exclude_newer = Some(toml::Value::String(date));
     }
     let cutoff = cfg.cutoff(Utc::now())?;
-    let excluded: HashSet<String> = cfg.exclude.iter().map(|s| tfconfig::normalize(s)).collect();
+    let excluded: HashSet<String> = cfg
+        .exclude
+        .iter()
+        .flatten()
+        .map(|s| tfconfig::normalize(s))
+        .collect();
+    for file in &files {
+        println!("config: {}", file.display());
+    }
     println!(
         "cutoff: {} (only releases published before this are allowed)",
         cutoff.to_rfc3339_opts(SecondsFormat::Secs, true)
