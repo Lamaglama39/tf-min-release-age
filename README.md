@@ -72,14 +72,34 @@ exclude = ["mycorp/internal"] # 対象外にするプロバイダー（registry.
 
 ## 使い方
 
+Terraformのディレクトリで実行します（または`--dir`で指定します）。
+
+### モジュールを使わない場合
+
 ```sh
-terraform get                      # モジュールを使う場合のみ。プロバイダーではなくモジュールを取得する
-tf-min-release-age lock            # 許可されるロック済みのバージョンは維持し、足りないものを追加し、新しすぎるものを置き換える
-tf-min-release-age lock --upgrade  # `terraform init -upgrade`の代わりに使う
-terraform init                     # ロックしたバージョンをインストールし、ハッシュを記録する
-# または、使うすべてのプラットフォームのハッシュを記録する
-terraform providers lock -platform=linux_amd64 -platform=darwin_arm64
+tf-min-release-age lock   # 条件を満たす基準日前の最新版をロックファイルに書き込む
+terraform init            # ロックしたバージョンをインストールし、ハッシュを記録する
 ```
+
+### モジュールを使う場合
+
+ローカルのモジュール（`./modules/x`など）、Registryのモジュール、gitのモジュールのどれを使う場合も、`lock`の前に`terraform get`でモジュールを取得します。
+
+```sh
+terraform get             # モジュールだけを取得する（プロバイダーはインストールしない）
+tf-min-release-age lock   # 子モジュールのrequired_providersも含めてロックファイルに書き込む
+terraform init            # ロックしたバージョンをインストールし、ハッシュを記録する
+```
+
+`lock`は、`terraform get`が書く`.terraform/modules/modules.json`から子モジュールを探します。`terraform get`をせずに`lock`すると、子モジュールだけが使うプロバイダーがロックファイルに入らず、`terraform init`が基準日に関係なく最新版を入れてしまいます。`terraform init`ではなく`terraform get`を使うのは、`init`はプロバイダーもインストールしてしまうためです。
+
+モジュールのバージョンは`.terraform.lock.hcl`で固定されず、このツールも確認しません。Registryのモジュールは`version = "5.1.2"`のように完全に指定し、gitのモジュールは`?ref=<コミットのSHA>`で指定してください。
+
+### どちらの場合も共通
+
+- `lock`は、許可されるロック済みのバージョンを維持し、足りないものを追加し、新しすぎるものを置き換えます。
+- プロバイダーを更新するときは、`terraform init -upgrade`の代わりに`tf-min-release-age lock --upgrade`を使います。
+- 使うすべてのプラットフォームのハッシュを記録する場合は、`terraform init`の代わりに`terraform providers lock -platform=linux_amd64 -platform=darwin_arm64`を実行します。
 
 CIでは次のように実行します。
 
