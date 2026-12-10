@@ -48,6 +48,22 @@ cd tf-min-release-age
 cargo install --path . --locked
 ```
 
+## アンインストール
+
+インストールした方法に合わせて、バイナリを削除します。
+
+```sh
+# インストールスクリプトでインストールした場合
+rm ~/.local/bin/tf-min-release-age   # TF_MIN_RELEASE_AGE_INSTALL_DIRを指定した場合は、そのディレクトリ
+
+# Cargoでインストールした場合
+cargo uninstall tf-min-release-age
+```
+
+`tf-min-release-age`は、キャッシュなどのファイルを作りません。
+不要であれば、設定ファイル（`~/.tf-min-release-age.toml`と、各プロジェクトの`.tf-min-release-age.toml`）も削除してください。
+`tf-min-release-age lock`が書き込んだ`.terraform.lock.hcl`はTerraformのロックファイルなので、削除せずにそのまま使えます。
+
 ## 設定ファイル
 
 `.tf-min-release-age.toml`を、Terraformのディレクトリかその親ディレクトリ（リポジトリのルートなど）に置きます。
