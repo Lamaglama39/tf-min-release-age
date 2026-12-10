@@ -70,7 +70,7 @@ cargo uninstall tf-min-release-age
 
 ```toml
 min-release-age = "7d"        # s, m, h, d, w。単位なしは日数
-exclude-newer = 2026-12-05    # 日付（UTC 0時）またはRFC 3339の日時
+exclude-newer = 2026-12-01    # 日付（UTC 0時）またはRFC 3339の日時
 exclude = ["mycorp/internal"] # 対象外にするプロバイダー（registry.terraform.io以外のものは必須）。
                               # "terraform"を入れるとTerraform本体のチェックを外す
 ```
@@ -126,7 +126,7 @@ terraform init            # ロックしたバージョンをインストール�
 - `tf-min-release-age lock`は、許可されるロック済みのバージョンを維持し、足りないものを追加し、新しすぎるものを置き換えます。
 - プロバイダーを更新するときは、`terraform init -upgrade`の代わりに`tf-min-release-age lock --upgrade`を使います。
   - `.tf`ファイルの`required_providers`の制約を満たし、かつ基準日時より前に公開されたバージョンのうち、最新のものに上げます。
-  - 例えば制約が`~> 6.0`で基準日が12/5の場合、12/3公開の6.75.0までは上げますが、12/6公開の6.76.0や制約外の7.0.0は選びません。
+  - 例えば`hashicorp/aws`の制約が`~> 6.0`で基準日が12/1の場合、11/23公開の6.74.0までは上げますが、12/3公開の6.75.0は選びません（日付はUTC）。
 - 使うすべてのプラットフォームのハッシュを記録する場合は、`terraform init`の代わりに`terraform providers lock -platform=linux_amd64 -platform=darwin_arm64`を実行します。
 
 ### CIでの確認
