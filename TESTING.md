@@ -110,7 +110,10 @@ for every one. The last run killed 63 of 63.
 - Connection reuse: the mock closes every connection, so tests cannot see it. A keep-alive server
   showed that `check` sent its four requests over one connection (one per connection before).
 - Windows paths.
-- `.github/workflows/release.yml` has not run on GitHub yet. It passes `actionlint`, and its build
-  steps were reproduced locally for `aarch64-unknown-linux-musl` (Docker; the installed binary ran
-  `check` against the real APIs on Debian, Alpine and BusyBox without CA certificates) and
-  `x86_64-apple-darwin` (cross build from arm64). `x86_64-unknown-linux-musl` was not built locally.
+- `.github/workflows/release.yml` has not run on GitHub yet. Before actions were pinned by commit
+  SHA it passed `actionlint`, and its build steps were reproduced locally for
+  `aarch64-unknown-linux-musl` with Rust 1.94 (Docker; the installed binary ran `check` against the
+  real APIs on Debian, Alpine and BusyBox without CA certificates) and `x86_64-apple-darwin` (cross
+  build from arm64). With the pinned Rust 1.100.1, all tests and both macOS release builds pass
+  locally; the pinned workflow was not linted and the Linux builds were not repeated (Docker was not
+  running). `x86_64-unknown-linux-musl` was never built locally.
