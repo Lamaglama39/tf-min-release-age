@@ -75,6 +75,14 @@ python3 scripts/mutation-test.py            # checks that the tests catch every 
 | `exclude = ["terraform"]` skips it without contacting the API; `lock` ignores it | `check_skips_terraform_when_excluded_without_contacting_the_releases_api`, `lock_ignores_terraform_itself` |
 | Errors: unknown version (404), an API whose cursor does not advance (no infinite loop) | `check_fails_with_exit_code_2_when_the_pinned_terraform_does_not_exist`, `check_fails_instead_of_looping_when_the_releases_api_does_not_page` |
 
+### Requests to HashiCorp
+
+| Behavior | Tests |
+| --- | --- |
+| `check` sends one request per provider and one for Terraform, each with a `tf-min-release-age/<version>` User-Agent | `check_sends_one_request_per_provider_and_one_for_terraform` |
+| `lock` requests a provider once even when several modules require it | `lock_requests_each_provider_once_even_when_several_modules_require_it` |
+| The guidance reads each page of the Releases API once and stops at the first empty page | `guidance_reads_each_page_of_the_releases_api_once` |
+
 ### Install script (`install.sh`)
 
 | Behavior | Tests |
@@ -85,11 +93,11 @@ python3 scripts/mutation-test.py            # checks that the tests catch every 
 
 ## Mutation testing
 
-`scripts/mutation-test.py` injects 53 bugs one at a time, such as `<` turned into `<=` at the
+`scripts/mutation-test.py` injects 56 bugs one at a time, such as `<` turned into `<=` at the
 cutoff, the `~>` upper bound widened, the prerelease rule removed, `exclude` ignored, stale hashes
 kept, an unpinned Terraform accepted, the Releases API read only up to its first page, exit
-code 1 turned into 0, or `install.sh` skipping the checksum. `cargo test` must fail (or time out)
-for every one. The last run killed 53 of 53.
+code 1 turned into 0, a provider requested twice, or `install.sh` skipping the checksum. `cargo test` must fail (or time out)
+for every one. The last run killed 56 of 56.
 
 ## Not covered
 
@@ -98,6 +106,8 @@ for every one. The last run killed 53 of 53.
   registry response and a mock of the Releases API that follows its observed paging (`limit` <= 20,
   `after` exclusive, newest first).
 - HTTP timeouts: requests have no timeout, so a hanging registry blocks the command.
+- Connection reuse: the mock closes every connection, so tests cannot see it. A keep-alive server
+  showed that `check` sent its four requests over one connection (one per connection before).
 - Windows paths.
 - `.github/workflows/release.yml` has not run on GitHub yet. It passes `actionlint`, and its build
   steps were reproduced locally for `aarch64-unknown-linux-musl` (Docker; the installed binary ran

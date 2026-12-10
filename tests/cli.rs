@@ -1072,3 +1072,103 @@ fn lock_ignores_terraform_itself() {
     assert!(!r.stdout.contains("UNPINNED"), "{}", r.stdout);
     assert!(!r.stderr.contains("Terraform itself"), "{}", r.stderr);
 }
+
+// ---------------------------------------------------------------- requests to HashiCorp
+
+/// Request paths in the order received; asserts that each one identifies this tool.
+fn paths(requests: &Requests) -> Vec<String> {
+    let requests = requests.lock().unwrap();
+    for (path, user_agent) in requests.iter() {
+        assert!(
+            user_agent.starts_with("tf-min-release-age/"),
+            "{path}: {user_agent:?}"
+        );
+    }
+    requests.iter().map(|(path, _)| path.clone()).collect()
+}
+
+fn terraform_refs(releases: &[(String, String)]) -> Vec<(&str, &str)> {
+    releases
+        .iter()
+        .map(|(v, at)| (v.as_str(), at.as_str()))
+        .collect()
+}
+
+#[test]
+fn check_sends_one_request_per_provider_and_one_for_terraform() {
+    let dir = workdir("requests_check");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, ".terraform.lock.hcl", &real_lock_file());
+    write(&dir, ".terraform-version", "1.17.3\n");
+    let releases = terraform_releases();
+    let (reg, requests) = mock_recording(
+        &[
+            ("hashicorp/local", local_json()),
+            ("hashicorp/null", real_null_json()),
+            ("hashicorp/random", random_json()),
+        ],
+        &terraform_refs(&releases),
+    );
+    let r = run(&dir, &reg, &["check"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(
+        paths(&requests),
+        [
+            "/v1/releases/terraform/1.17.3",
+            "/v2/providers/hashicorp/local?include=provider-versions",
+            "/v2/providers/hashicorp/null?include=provider-versions",
+            "/v2/providers/hashicorp/random?include=provider-versions",
+        ]
+    );
+}
+
+#[test]
+fn guidance_reads_each_page_of_the_releases_api_once() {
+    let dir = terraform_dir("requests_guidance", Some("latest\n"));
+    let releases = terraform_releases();
+    let (reg, requests) = mock_recording(
+        &[("hashicorp/null", real_null_json())],
+        &terraform_refs(&releases),
+    );
+    let r = run(&dir, &reg, &["check"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    // 基準日前の36件は20件と16件の2ページで、空の3ページ目で終わりと分かる
+    let pages: Vec<_> = paths(&requests)
+        .into_iter()
+        .filter(|p| p.starts_with("/v1/releases/terraform?"))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            "/v1/releases/terraform?limit=20&after=2026-12-05T00:00:00.000Z",
+            "/v1/releases/terraform?limit=20&after=2021-01-16T00:00:00.000Z",
+            "/v1/releases/terraform?limit=20&after=2020-06-01T00:00:00.000Z",
+        ]
+    );
+}
+
+#[test]
+fn lock_requests_each_provider_once_even_when_several_modules_require_it() {
+    let dir = workdir("requests_lock");
+    config(&dir, "exclude-newer = 2026-12-05\n");
+    write(&dir, "main.tf", AWS_AND_NULL_TF);
+    write(&dir, "modules/child/main.tf", AWS_AND_NULL_TF);
+    let manifest = r#"{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"child","Source":"./modules/child","Dir":"modules/child"}]}"#;
+    write(&dir, ".terraform/modules/modules.json", manifest);
+    let (reg, requests) = mock_recording(
+        &[
+            ("hashicorp/aws", aws_json()),
+            ("hashicorp/null", real_null_json()),
+        ],
+        &[],
+    );
+    let r = run(&dir, &reg, &["lock"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        paths(&requests),
+        [
+            "/v2/providers/hashicorp/aws?include=provider-versions",
+            "/v2/providers/hashicorp/null?include=provider-versions",
+        ]
+    );
+}

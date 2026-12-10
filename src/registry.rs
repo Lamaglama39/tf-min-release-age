@@ -6,6 +6,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use semver::Version;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::sync::LazyLock;
 
 pub struct Release {
     pub version: Version,
@@ -108,8 +109,22 @@ fn base_url(var: &str, default: &str) -> String {
     std::env::var(var).unwrap_or_else(|_| default.into())
 }
 
+// ureq::get は毎回 Agent を作り直して TCP/TLS 接続を張り直すので、1つを使い回して接続を再利用する。
+// User-Agent は、HashiCorp 側でこのツールからのアクセスだと分かるようにする
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .user_agent(concat!(
+            "tf-min-release-age/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://github.com/Lamaglama39/tf-min-release-age)"
+        ))
+        .build()
+        .into()
+});
+
 fn get_json<T: DeserializeOwned>(url: &str) -> Result<T> {
-    ureq::get(url)
+    AGENT
+        .get(url)
         .call()
         .and_then(|mut r| r.body_mut().read_json())
         .with_context(|| format!("fetching {url}"))

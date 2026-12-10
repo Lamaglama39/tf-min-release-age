@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 /// A Terraform Registry v2 response body listing `(version, published-at)` pairs.
 pub fn provider_json(releases: &[(&str, &str)]) -> String {
@@ -52,6 +53,14 @@ pub fn registry(providers: &[(&str, String)]) -> String {
 /// Starts a mock of both the Terraform Registry and the HashiCorp Releases API.
 /// `terraform` lists Terraform releases as `(version, timestamp_created)`.
 pub fn mock(providers: &[(&str, String)], terraform: &[(&str, &str)]) -> String {
+    mock_recording(providers, terraform).0
+}
+
+/// Like [`mock`], and also returns the requests it receives.
+pub fn mock_recording(
+    providers: &[(&str, String)],
+    terraform: &[(&str, &str)],
+) -> (String, Requests) {
     let routes: HashMap<String, String> = providers
         .iter()
         .map(|(p, body)| {
@@ -66,7 +75,7 @@ pub fn mock(providers: &[(&str, String)], terraform: &[(&str, &str)]) -> String 
         .map(|(v, at)| (v.to_string(), at.parse().unwrap()))
         .collect();
     tf.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
-    serve(move |path| {
+    serve_recording(move |path| {
         if let Some(body) = routes.get(path) {
             return Some(body.clone());
         }
@@ -103,11 +112,23 @@ pub fn mock(providers: &[(&str, String)], terraform: &[(&str, &str)]) -> String 
     })
 }
 
+/// Requests received by a mock server, as `(path with query, User-Agent)`.
+pub type Requests = Arc<Mutex<Vec<(String, String)>>>;
+
 /// Starts an HTTP server on localhost. `handler` maps a request path (with query) to a JSON body;
 /// `None` becomes a 404.
 pub fn serve(handler: impl Fn(&str) -> Option<String> + Send + 'static) -> String {
+    serve_recording(handler).0
+}
+
+/// Like [`serve`], and also returns the requests it receives.
+pub fn serve_recording(
+    handler: impl Fn(&str) -> Option<String> + Send + 'static,
+) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let log = requests.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -117,10 +138,17 @@ pub fn serve(handler: impl Fn(&str) -> Option<String> + Send + 'static) -> Strin
                 continue;
             }
             let mut header = String::new();
+            let mut user_agent = String::new();
             while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("user-agent")
+                {
+                    user_agent = value.trim().to_string();
+                }
                 header.clear();
             }
             let path = request.split_whitespace().nth(1).unwrap_or_default();
+            log.lock().unwrap().push((path.to_string(), user_agent));
             let (status, body) = match handler(path) {
                 Some(body) => ("200 OK", body),
                 None => ("404 Not Found", r#"{"errors":["Not Found"]}"#.to_string()),
@@ -132,7 +160,7 @@ pub fn serve(handler: impl Fn(&str) -> Option<String> + Send + 'static) -> Strin
             );
         }
     });
-    url
+    (url, requests)
 }
 
 /// Creates an empty directory for one test, outside the repository so no config file leaks in.
